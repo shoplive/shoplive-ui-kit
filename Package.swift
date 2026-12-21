@@ -1,25 +1,23 @@
-// swift-tools-version: 5.7
-// The swift-tools-version declares the minimum version of Swift required to build this package.
-
+// swift-tools-version: 5.9
 import PackageDescription
 
 let package = Package(
-    name: "ShopliveStudioSDK",
-    platforms: [.iOS(.v11)],
+    name: "ShopliveUIKit",
+    platforms: [.iOS(.v15)],
     products: [
-        .library(name: "ShopliveStudioSDK", targets: ["ShopliveStudioSDKTarget"]),
+        .library(name: "ShopliveUIKit", targets: ["ShopliveUIKit"]),
     ],
-    dependencies: [],
+    dependencies: [
+        // Shoplive SDK (binary distribution, public)
+        .package(url: "https://github.com/shoplive/shoplive-sdk-ios", from: "3.0.6"),
+    ],
     targets: [
-        .binaryTarget(
-            name: "ShopliveStudioSDK",
-            path: "Framework/ShopliveStudioSDK.xcframework"
-        ),
         .target(
-            name: "ShopliveStudioSDKTarget",
+            name: "ShopliveUIKit",
             dependencies: [
-                .target(name: "ShopliveStudioSDK")
+                .product(name: "ShoplivePlayerSDK", package: "shoplive-sdk-ios"),
             ]
-        )
+        ),
+        .testTarget(name: "ShopliveUIKitTests", dependencies: ["ShopliveUIKit"]),
     ]
 )
