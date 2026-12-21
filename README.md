@@ -1,3 +1,236 @@
-# studio-ios
+# Shoplive UI Kit (iOS · Android)
 
-A description of this package.
+Open-source template UI classes for the [Shoplive SDK](https://github.com/shoplive/shoplive-sdk-ios).
+Use them as-is, or copy the source as a reference for your own UI.
+
+| Platform | Path | Distribution | Shoplive SDK |
+| --- | --- | --- | --- |
+| iOS (iOS 15+, Xcode 15+) | `Sources/ShopliveUIKit` | Swift Package Manager | [`shoplive-sdk-ios`](https://github.com/shoplive/shoplive-sdk-ios) 3.0.6+ |
+| Android (minSdk 23, AGP 8+) | `android/shoplive-ui-kit` | Maven | [`cloud.shoplive:shoplive-player-sdk`](https://github.com/shoplive/shoplive-sdk-android) 3.0.8 |
+
+## Contents
+
+1. [Components](#components)
+2. [Installation](#installation)
+3. [Quick start](#quick-start)
+4. [Feed view options](#feed-view-options)
+5. [Handling player requests](#handling-player-requests)
+6. [Use the source as a sample](#use-the-source-as-a-sample)
+7. [Publishing (maintainers)](#publishing-maintainers)
+8. [License](#license)
+
+## Components
+
+| Component | iOS | Android | Purpose |
+| --- | --- | --- | --- |
+| Feed view | `ShopliveFeedView` | `ShopliveFeedView` | Paging feed of campaigns. Vertical or horizontal, infinite or finite. |
+
+## Installation
+
+You need an access key from Shoplive. The UI Kit pulls the Shoplive SDK in for you.
+
+### iOS — Swift Package Manager
+
+**Xcode:** `File → Add Package Dependencies…`, enter the URL below, choose
+`Up to Next Major Version`, and add the `ShopliveUIKit` product to your app target.
+
+```
+https://github.com/shoplive/shoplive-ui-kit
+```
+
+**Package.swift:**
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/shoplive/shoplive-ui-kit", from: "1.0.0")
+],
+targets: [
+    .target(name: "YourApp", dependencies: [
+        .product(name: "ShopliveUIKit", package: "shoplive-ui-kit")
+    ])
+]
+```
+
+The package depends on `shoplive-sdk-ios`, so `import ShoplivePlayerSDK` works without a second
+dependency.
+
+### Android — Maven
+
+Add the two Maven repositories. The first one serves the Shoplive SDK, the second one the UI Kit.
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = uri("https://sdk.shoplive.cloud/maven-repo") }
+        maven { url = uri("https://raw.githubusercontent.com/shoplive/shoplive-ui-kit/maven-repo") }
+    }
+}
+```
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+    implementation("cloud.shoplive:shoplive-ui-kit:1.0.0")
+}
+```
+
+The Shoplive Player SDK comes in through `api`, so you do not declare it yourself.
+
+## Quick start
+
+Initialize the Shoplive SDK once, when the app starts. Then add the feed view and call `reload()`.
+
+### iOS
+
+```swift
+import ShoplivePlayerSDK
+import ShopliveUIKit
+
+// AppDelegate / App init
+Shoplive.initialize(.init(accessKey: "{ACCESS_KEY}"))
+Shoplive.setUser(.guest)
+
+// ViewController
+final class FeedViewController: UIViewController {
+    private let feed = ShopliveFeedView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        feed.frame = view.bounds
+        feed.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(feed)
+
+        feed.onPageChanged = { index, page in print(index, page.campaignKey) }
+        feed.reload()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        feed.stopAll()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        feed.resume()
+    }
+}
+```
+
+SwiftUI: wrap the view with `UIViewRepresentable` and call `reload()` in `makeUIView`.
+
+### Android
+
+```kotlin
+// Application.onCreate
+Shoplive.initialize(this, ShopliveConfiguration(accessKey = "{ACCESS_KEY}"))
+Shoplive.setUser(ShopliveUser.Guest)
+
+// Activity / Fragment
+val feed = ShopliveFeedView(this)
+feed.onPageChanged = { index, page -> Log.d("feed", "$index ${page.campaignKey}") }
+container.addView(feed, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+feed.reload()
+
+override fun onPause() { super.onPause(); feed.stopAll() }
+override fun onResume() { super.onResume(); feed.resume() }
+```
+
+### Horizontal, finite feed with your own campaigns
+
+```swift
+var options = ShopliveFeedView.Options()
+options.direction = .horizontal
+options.isInfinite = false
+options.campaignKeys = ["{CAMPAIGN_KEY_1}", "{CAMPAIGN_KEY_2}"]
+let feed = ShopliveFeedView(options: options)
+feed.onReachedEnd = { print("last page") }
+```
+
+```kotlin
+val feed = ShopliveFeedView(
+    this,
+    ShopliveFeedView.Options(
+        direction = ShopliveFeedDirection.HORIZONTAL,
+        isInfinite = false,
+        campaignKeys = listOf("{CAMPAIGN_KEY_1}", "{CAMPAIGN_KEY_2}"),
+    ),
+)
+feed.onReachedEnd = { Log.d("feed", "last page") }
+```
+
+## Feed view options
+
+Only the visible page plays. The next page of campaigns is requested before the user reaches the end.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `direction` | vertical | Scroll direction |
+| `isInfinite` | true | Start over at the end, or stop and call `onReachedEnd` |
+| `prefetchThreshold` | 3 | Request the next page when this many pages remain |
+| `campaignKeys` | none | Use your own keys instead of the server list |
+| `pageSize` / `statuses` / `order` | 10 / on-air + closed / descending | Server list query |
+| `autoPlay` / `muteOnStart` | true / true | Playback on page change |
+| `isScrollEnabled` | true | Allow user scrolling |
+| `backgroundColor` | black | Feed background |
+| `player` | default | `ShoplivePlayerConfiguration` for every page |
+| iOS only: `bounces`, `showsScrollIndicator` | true / false | Scroll view behavior |
+
+| Callback | When |
+| --- | --- |
+| `onPageChanged(index, page)` | The visible page changes |
+| `onPlayerEvent(campaignKey, event)` | Any player event |
+| `onPlayerRequest(campaignKey, request)` | The player asks the app to act (see below) |
+| `onLoadError` | A campaign list request fails |
+| `onReachedEnd` | The last page is loaded and `isInfinite` is false |
+
+Methods: `reload()`, `scrollTo(index)`, `stopAll()`, `resume()`, and `isMuted`.
+Changing `options` applies direction, scrolling and background at once. Call `reload()` after
+changing data options.
+
+## Handling player requests
+
+The player asks the app to open links, apply coupons and run custom actions. The app decides what
+to do, so set `onPlayerRequest`.
+
+```swift
+feed.onPlayerRequest = { key, request in
+    switch request {
+    case .navigation(let url):
+        UIApplication.shared.open(url)
+    case .coupon(let id, let respond):
+        respond(.init(id: id, success: true))
+    default:
+        break
+    }
+}
+```
+
+```kotlin
+feed.onPlayerRequest = { key, request ->
+    when (request) {
+        is ShoplivePlayerRequest.Navigation ->
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(request.url)))
+        else -> Unit
+    }
+}
+```
+
+## Use the source as a sample
+
+Copy `Sources/ShopliveUIKit/ShopliveFeedView.swift` or
+`android/shoplive-ui-kit/src/main/kotlin/cloud/shoplive/uikit/ShopliveFeedView.kt` into your app and
+change it. Each file uses only the public API of the Shoplive SDK.
+
+## Publishing (maintainers)
+
+1. Bump the version in `Sources/ShopliveUIKit/ShopliveUIKit.swift` and `android/shoplive-ui-kit/build.gradle.kts`.
+2. iOS: push the tag `1.0.0`. Swift Package Manager resolves the tag directly.
+3. Android: run `gradle -p android :shoplive-ui-kit:publishReleasePublicationToRepoRepository`.
+   Copy `android/build/maven-repo/` to the root of the `maven-repo` branch and push it.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

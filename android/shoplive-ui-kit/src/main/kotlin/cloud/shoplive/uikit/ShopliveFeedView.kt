@@ -1,0 +1,294 @@
+package cloud.shoplive.uikit
+
+import android.content.Context
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
+import cloud.shoplive.core.publicsurface.ShopliveError
+import cloud.shoplive.player.ShopliveCampaignListCallback
+import cloud.shoplive.player.ShopliveCampaignListItem
+import cloud.shoplive.player.ShopliveCampaignListRequest
+import cloud.shoplive.player.ShopliveCampaignListResponse
+import cloud.shoplive.player.ShopliveCancellable
+import cloud.shoplive.player.ShoplivePlayOptions
+import cloud.shoplive.player.ShoplivePlayerAPI
+import cloud.shoplive.player.ShoplivePlayerConfiguration
+import cloud.shoplive.player.ShoplivePlayerControlling
+import cloud.shoplive.player.ShoplivePlayerDelegate
+import cloud.shoplive.player.ShoplivePlayerEvent
+import cloud.shoplive.player.ShoplivePlayerRequest
+import cloud.shoplive.player.ShoplivePlayerView
+
+/** Scroll direction of [ShopliveFeedView]. */
+enum class ShopliveFeedDirection { VERTICAL, HORIZONTAL }
+
+/**
+ * A paging feed of Shoplive campaigns. Each page hosts one [ShoplivePlayerView].
+ *
+ * - Scroll direction is set with [Options.direction] (vertical or horizontal).
+ * - Only the visible page plays; the other pages stop.
+ * - Campaigns come from [ShoplivePlayerAPI.getCampaigns], page by page, or from your own
+ *   [Options.campaignKeys]. The next page is requested before the user reaches the end.
+ * - [Options.isInfinite] decides what happens at the end: start over, or stop and call
+ *   [onReachedEnd].
+ *
+ * The host app must call `Shoplive.initialize(...)` before [reload].
+ */
+class ShopliveFeedView @JvmOverloads constructor(
+    context: Context,
+    options: Options = Options(),
+) : FrameLayout(context) {
+
+    /** One page of the feed. */
+    data class Page(
+        val campaignKey: String,
+        /** The list item from the server. `null` when the page came from [Options.campaignKeys]. */
+        val campaign: ShopliveCampaignListItem?,
+    )
+
+    data class Options(
+        // Layout
+        val direction: ShopliveFeedDirection = ShopliveFeedDirection.VERTICAL,
+        val isScrollEnabled: Boolean = true,
+        val backgroundColor: Int = 0xFF000000.toInt(),
+
+        // Data source
+        /** Own campaign keys. When set, the server list is not requested. */
+        val campaignKeys: List<String>? = null,
+        /** Campaigns per request (server list only). */
+        val pageSize: Int = 10,
+        val statuses: List<ShopliveCampaignListRequest.Status> =
+            listOf(ShopliveCampaignListRequest.Status.ONAIR, ShopliveCampaignListRequest.Status.CLOSED),
+        val order: ShopliveCampaignListRequest.Order = ShopliveCampaignListRequest.Order.DESCENDING,
+
+        // Loading
+        /** Request the next page when this many pages remain. Use 0 to request only at the last page. */
+        val prefetchThreshold: Int = 3,
+        /** `true`: start again from the first page at the end. `false`: stop and call [onReachedEnd]. */
+        val isInfinite: Boolean = true,
+
+        // Playback
+        /** Start playing when a page becomes visible. */
+        val autoPlay: Boolean = true,
+        val muteOnStart: Boolean = true,
+        /** Player configuration applied to every page. */
+        val player: ShoplivePlayerConfiguration = ShoplivePlayerConfiguration.DEFAULT,
+    )
+
+    /** Changing direction, scrolling or background applies at once. Call [reload] after changing data options. */
+    var options: Options = options
+        set(value) {
+            field = value
+            applyOptions()
+        }
+
+    /** Called when the visible page changes. */
+    var onPageChanged: ((index: Int, page: Page) -> Unit)? = null
+    /** Player events of every page. */
+    var onPlayerEvent: ((campaignKey: String, event: ShoplivePlayerEvent) -> Unit)? = null
+    /** Player requests (navigation, coupon, custom action). The app must handle them. */
+    var onPlayerRequest: ((campaignKey: String, request: ShoplivePlayerRequest) -> Unit)? = null
+    /** Called when loading a page fails. */
+    var onLoadError: ((ShopliveError) -> Unit)? = null
+    /** Called once the last page is loaded and [Options.isInfinite] is false. */
+    var onReachedEnd: (() -> Unit)? = null
+
+    var isMuted: Boolean = options.muteOnStart
+        set(value) {
+            field = value
+            currentHolder()?.player?.isMuted = value
+        }
+
+    var currentIndex: Int = 0
+        private set
+
+    val pages: List<Page> get() = items
+
+    private val items = mutableListOf<Page>()
+    private var nextPage = ShopliveCampaignListRequest.MIN_PAGE
+    private var exhausted = false
+    private var loading: ShopliveCancellable? = null
+    private var generation = 0
+
+    private val pageAdapter = PageAdapter()
+    private val pager = ViewPager2(context).apply {
+        offscreenPageLimit = 1
+        adapter = pageAdapter
+        registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) = activate(position)
+        })
+    }
+
+    init {
+        addView(pager, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        applyOptions()
+    }
+
+    private fun applyOptions() {
+        pager.orientation = if (options.direction == ShopliveFeedDirection.HORIZONTAL)
+            ViewPager2.ORIENTATION_HORIZONTAL else ViewPager2.ORIENTATION_VERTICAL
+        pager.isUserInputEnabled = options.isScrollEnabled
+        setBackgroundColor(options.backgroundColor)
+    }
+
+    /** Clears the feed and loads the first page. */
+    fun reload() {
+        generation++
+        loading?.cancel()
+        loading = null
+        items.clear()
+        nextPage = ShopliveCampaignListRequest.MIN_PAGE
+        exhausted = false
+        currentIndex = 0
+        pageAdapter.notifyDataSetChanged()
+        loadNextPage()
+    }
+
+    /** Scrolls to a page. */
+    fun scrollTo(index: Int, smooth: Boolean = true) {
+        if (index in items.indices) pager.setCurrentItem(index, smooth)
+    }
+
+    /** Stops every page (for example when the screen is hidden). */
+    fun stopAll() {
+        recycler()?.let { r ->
+            for (i in 0 until r.childCount) (r.getChildViewHolder(r.getChildAt(i)) as? PageHolder)?.stop()
+        }
+    }
+
+    /** Plays the visible page again after [stopAll]. */
+    fun resume() = activate(currentIndex, notify = false)
+
+    private fun loadNextPage() {
+        if (loading != null || exhausted) return
+        options.campaignKeys?.let { keys ->
+            if (items.isNotEmpty() && !options.isInfinite) {
+                finishAtEnd()
+            } else {
+                append(keys.map { Page(it, null) })
+            }
+            return
+        }
+        val token = generation
+        val request = ShopliveCampaignListRequest(nextPage, options.pageSize, options.statuses, options.order)
+        loading = ShoplivePlayerAPI.getCampaigns(request, object : ShopliveCampaignListCallback {
+            override fun onSuccess(response: ShopliveCampaignListResponse) {
+                post { if (token == generation) didLoad(response) }
+            }
+
+            override fun onFailure(error: ShopliveError) {
+                post {
+                    if (token != generation) return@post
+                    loading = null
+                    onLoadError?.invoke(error)
+                }
+            }
+        })
+    }
+
+    private fun didLoad(response: ShopliveCampaignListResponse) {
+        loading = null
+        val atEnd = !response.hasMore
+        val loops = options.isInfinite && response.campaigns.isNotEmpty()
+        if (!atEnd) nextPage++ else if (loops) nextPage = ShopliveCampaignListRequest.MIN_PAGE
+        append(response.campaigns.map { Page(it.campaignKey, it) })
+        if (atEnd && !loops) finishAtEnd()
+    }
+
+    private fun finishAtEnd() {
+        exhausted = true
+        onReachedEnd?.invoke()
+    }
+
+    private fun append(newPages: List<Page>) {
+        if (newPages.isEmpty()) return
+        val start = items.size
+        items.addAll(newPages)
+        pageAdapter.notifyItemRangeInserted(start, newPages.size)
+        if (start == 0) activate(0)
+    }
+
+    private fun recycler(): RecyclerView? = pager.getChildAt(0) as? RecyclerView
+
+    private fun activate(index: Int, notify: Boolean = true) {
+        if (index !in items.indices) return
+        currentIndex = index
+        recycler()?.let { r ->
+            for (i in 0 until r.childCount) {
+                val holder = r.getChildViewHolder(r.getChildAt(i)) as? PageHolder ?: continue
+                if (holder.bindingAdapterPosition == index) {
+                    if (options.autoPlay) holder.play(items[index].campaignKey, isMuted)
+                } else {
+                    holder.stop()
+                }
+            }
+        }
+        if (notify) onPageChanged?.invoke(index, items[index])
+        if (index >= items.size - 1 - options.prefetchThreshold) loadNextPage()
+    }
+
+    private fun currentHolder(): PageHolder? =
+        recycler()?.findViewHolderForAdapterPosition(currentIndex) as? PageHolder
+
+    override fun onDetachedFromWindow() {
+        loading?.cancel()
+        loading = null
+        super.onDetachedFromWindow()
+    }
+
+    // region Adapter
+
+    private inner class PageAdapter : RecyclerView.Adapter<PageHolder>() {
+        override fun getItemCount() = items.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
+            val player = ShoplivePlayerView(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                configuration = options.player
+            }
+            val holder = PageHolder(player)
+            player.delegate = object : ShoplivePlayerDelegate {
+                override fun onEvent(player: ShoplivePlayerControlling, event: ShoplivePlayerEvent) {
+                    onPlayerEvent?.invoke(holder.campaignKey.orEmpty(), event)
+                }
+
+                override fun onRequest(player: ShoplivePlayerControlling, request: ShoplivePlayerRequest) {
+                    onPlayerRequest?.invoke(holder.campaignKey.orEmpty(), request)
+                }
+            }
+            return holder
+        }
+
+        override fun onBindViewHolder(holder: PageHolder, position: Int) {
+            if (position == currentIndex && options.autoPlay) {
+                holder.play(items[position].campaignKey, isMuted)
+            } else {
+                holder.stop()
+            }
+        }
+
+        override fun onViewRecycled(holder: PageHolder) = holder.stop()
+    }
+
+    private class PageHolder(val player: ShoplivePlayerView) : RecyclerView.ViewHolder(player) {
+        var campaignKey: String? = null
+            private set
+
+        fun play(key: String, muted: Boolean) {
+            if (campaignKey == key) return
+            campaignKey = key
+            player.isMuted = muted
+            player.play(key, ShoplivePlayOptions.DEFAULT)
+        }
+
+        fun stop() {
+            if (campaignKey == null) return
+            campaignKey = null
+            player.stop()
+        }
+    }
+
+    // endregion
+}

@@ -1,9 +1,16 @@
 .DS_Store
 /.build
 /Packages
-/*.xcodeproj
+*.xcodeproj
 xcuserdata/
 DerivedData/
-.swiftpm/config/registries.json
-.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+.swiftpm/
 .netrc
+# Android
+.gradle/
+android/build/
+android/**/build/
+local.properties
+*.keystore
+*.jks
+.idea/
