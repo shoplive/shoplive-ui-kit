@@ -14,16 +14,22 @@ Use them as-is, or copy the source as a reference for your own UI.
 2. [Installation](#installation)
 3. [Quick start](#quick-start)
 4. [Feed view options](#feed-view-options)
-5. [Handling player requests](#handling-player-requests)
-6. [Use the source as a sample](#use-the-source-as-a-sample)
-7. [Publishing (maintainers)](#publishing-maintainers)
-8. [License](#license)
+5. [Campaign list, carousel and upcoming broadcasts](#campaign-list-carousel-and-upcoming-broadcasts)
+6. [Preview player and floating player](#preview-player-and-floating-player)
+7. [Handling player requests](#handling-player-requests)
+8. [Use the source as a sample](#use-the-source-as-a-sample)
+9. [Publishing (maintainers)](#publishing-maintainers)
+10. [License](#license)
 
 ## Components
 
 | Component | iOS | Android | Purpose |
 | --- | --- | --- | --- |
 | Feed view | `ShopliveFeedView` | `ShopliveFeedView` | Paging feed of campaigns. Vertical or horizontal, infinite or finite. |
+| Campaign card | `ShopliveCampaignCardView` | `ShopliveCampaignCardView` | Poster, status badge, title, metrics, schedule, action button. |
+| Campaign list | `ShopliveCampaignListView` | `ShopliveCampaignListView` | Grid, single column list or carousel. `Options.upcoming()` for scheduled broadcasts. |
+| Preview player | `ShopliveCampaignPreviewView` | `ShopliveCampaignPreviewView` | Muted preview of a campaign. |
+| Floating player | `ShopliveFloatingPlayer` | `ShopliveFloatingPlayer` | In-app picture-in-picture player. |
 
 ## Installation
 
@@ -189,6 +195,104 @@ Only the visible page plays. The next page of campaigns is requested before the 
 Methods: `reload()`, `scrollTo(index)`, `stopAll()`, `resume()`, and `isMuted`.
 Changing `options` applies direction, scrolling and background at once. Call `reload()` after
 changing data options.
+
+## Campaign list, carousel and upcoming broadcasts
+
+```swift
+// Grid (default: 2 columns)
+let list = ShopliveCampaignListView()
+list.onSelect = { item in /* open item.campaignKey */ }
+list.reload()
+
+// Horizontal carousel
+var carousel = ShopliveCampaignListView.Options()
+carousel.layout = .carousel(itemWidth: 140)
+carousel.card.posterAspectRatio = 3.0 / 4.0
+
+// Scheduled broadcasts with an action button
+let upcoming = ShopliveCampaignListView(options: .upcoming(actionTitle: "알림 받기"))
+upcoming.onActionTapped = { item in /* set a reminder for item.campaignKey */ }
+```
+
+```kotlin
+val list = ShopliveCampaignListView(context)
+list.onSelect = { item -> /* open item.campaignKey */ }
+list.reload()
+
+val carousel = ShopliveCampaignListView.Options(layout = ShopliveCampaignListView.Layout.Carousel(140))
+val upcoming = ShopliveCampaignListView(context, ShopliveCampaignListView.Options.upcoming("알림 받기"))
+upcoming.onActionTapped = { item -> /* set a reminder for item.campaignKey */ }
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `layout` | grid, 2 columns | Grid (`columns: 1` is a list), carousel, or your own layout (`custom`) |
+| `pageSize` / `statuses` / `order` | 20 / on-air + closed / descending | Server list query |
+| `prefetchThreshold` | 4 | Request the next page when this many items remain |
+| `isRefreshEnabled` | true | Pull to refresh (not in the carousel) |
+| `card` | default style | Card style: aspect ratio, corner radius, visible parts, fonts, colors, texts |
+
+The card texts (`LIVE`, `예정`, `종료`, `다시보기`) and the date format are part of the card style,
+so you can localize them. Poster images use a small built-in loader with a memory cache.
+
+### Custom layout
+
+Use the platform layout APIs to build your own arrangement. The list view stays in charge of
+paging, loading and the cards.
+
+```swift
+var options = ShopliveCampaignListView.Options()
+options.layout = .custom {
+    UICollectionViewCompositionalLayout { _, env in
+        let item = NSCollectionLayoutItem(layoutSize: .init(
+            widthDimension: .fractionalWidth(0.5), heightDimension: .estimated(260)))
+        let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(
+            widthDimension: .fractionalWidth(1), heightDimension: .estimated(260)), subitems: [item, item])
+        return NSCollectionLayoutSection(group: group)
+    }
+}
+let list = ShopliveCampaignListView(options: options)
+list.cardConfigurator = { card, item, indexPath in /* change the card */ }
+list.collectionView.contentInset.bottom = 24   // the UICollectionView is open
+```
+
+```kotlin
+val options = ShopliveCampaignListView.Options(
+    layout = ShopliveCampaignListView.Layout.Custom { context ->
+        StaggeredGridLayoutManager(2, StaggeredGridLayoutManager.VERTICAL)
+    },
+)
+val list = ShopliveCampaignListView(context, options)
+list.cardConfigurator = { card, item, position -> /* change the card */ }
+list.recyclerView.addItemDecoration(MyDecoration())   // the RecyclerView is open
+```
+
+In a custom layout the layout decides the card size. On iOS the card measures itself, or use
+`ShopliveCampaignCardView.height(forWidth:style:)`. Pull to refresh is off for custom layouts.
+
+## Preview player and floating player
+
+```swift
+let preview = ShopliveCampaignPreviewView()
+preview.play(campaignKey: "{CAMPAIGN_KEY}")     // muted by default
+preview.stop()
+
+let floating = ShopliveFloatingPlayer()
+floating.onClosed = { reason in print(reason) }
+floating.present(campaignKey: "{CAMPAIGN_KEY}")
+floating.close()
+```
+
+```kotlin
+val preview = ShopliveCampaignPreviewView(context)
+preview.play("{CAMPAIGN_KEY}")
+
+val floating = ShopliveFloatingPlayer(context)
+floating.present("{CAMPAIGN_KEY}")
+floating.close()
+```
+
+The SDK draws the floating window. Position, size, drag-to-close and mute are options.
 
 ## Handling player requests
 
