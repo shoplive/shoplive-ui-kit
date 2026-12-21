@@ -108,6 +108,18 @@ class ShopliveFeedView @JvmOverloads constructor(
     private val items = mutableListOf<Page>()
     private var nextPage = ShopliveCampaignListRequest.MIN_PAGE
     private var exhausted = false
+    private var reachedEndSent = false
+
+    /** True when every page is loaded and the feed repeats them. */
+    private val looping get() = options.isInfinite && exhausted && items.isNotEmpty()
+
+    /** An infinite feed repeats the loaded pages. The list stays small and no page is requested twice. */
+    private val displayCount get() = if (looping) items.size * LOOP_REPEAT else items.size
+    private fun pageAt(index: Int) = items[index % items.size]
+
+    private companion object {
+        const val LOOP_REPEAT = 1000
+    }
     private var loading: ShopliveCancellable? = null
     private var generation = 0
 
@@ -140,14 +152,16 @@ class ShopliveFeedView @JvmOverloads constructor(
         items.clear()
         nextPage = ShopliveCampaignListRequest.MIN_PAGE
         exhausted = false
+        reachedEndSent = false
         currentIndex = 0
         pageAdapter.notifyDataSetChanged()
+        pager.setCurrentItem(0, false)
         loadNextPage()
     }
 
     /** Scrolls to a page. */
     fun scrollTo(index: Int, smooth: Boolean = true) {
-        if (index in items.indices) pager.setCurrentItem(index, smooth)
+        if (index in 0 until displayCount) pager.setCurrentItem(index, smooth)
     }
 
     /** Stops every page (for example when the screen is hidden). */
@@ -163,11 +177,8 @@ class ShopliveFeedView @JvmOverloads constructor(
     private fun loadNextPage() {
         if (loading != null || exhausted) return
         options.campaignKeys?.let { keys ->
-            if (items.isNotEmpty() && !options.isInfinite) {
-                finishAtEnd()
-            } else {
-                append(keys.map { Page(it, null) })
-            }
+            // Keys are a fixed list: load them once, then the feed is complete.
+            append(keys.map { Page(it, null) }, isLast = true)
             return
         }
         val token = generation
@@ -190,42 +201,50 @@ class ShopliveFeedView @JvmOverloads constructor(
     private fun didLoad(response: ShopliveCampaignListResponse) {
         loading = null
         val atEnd = !response.hasMore
-        val loops = options.isInfinite && response.campaigns.isNotEmpty()
-        if (!atEnd) nextPage++ else if (loops) nextPage = ShopliveCampaignListRequest.MIN_PAGE
-        append(response.campaigns.map { Page(it.campaignKey, it) })
-        if (atEnd && !loops) finishAtEnd()
+        if (!atEnd) nextPage++
+        append(response.campaigns.map { Page(it.campaignKey, it) }, isLast = atEnd)
     }
 
-    private fun finishAtEnd() {
-        exhausted = true
+    /** Calls [onReachedEnd] once, when the user is on the last page of a finite feed. */
+    private fun notifyEndIfNeeded() {
+        if (!exhausted || options.isInfinite || reachedEndSent) return
+        if (items.isNotEmpty() && currentIndex != items.size - 1) return
+        reachedEndSent = true
         onReachedEnd?.invoke()
     }
 
-    private fun append(newPages: List<Page>) {
-        if (newPages.isEmpty()) return
-        val start = items.size
+    /** Adds pages. [isLast] sets exhausted first, so the last response never triggers another request. */
+    private fun append(newPages: List<Page>, isLast: Boolean) {
+        val before = displayCount
         items.addAll(newPages)
-        pageAdapter.notifyItemRangeInserted(start, newPages.size)
-        if (start == 0) activate(0)
+        exhausted = isLast
+        val after = displayCount
+        if (after > before) pageAdapter.notifyItemRangeInserted(before, after - before)
+        if (before == 0 && after > 0) {
+            pager.setCurrentItem(0, false)
+            activate(0)
+        }
+        notifyEndIfNeeded()
     }
 
     private fun recycler(): RecyclerView? = pager.getChildAt(0) as? RecyclerView
 
     private fun activate(index: Int, notify: Boolean = true) {
-        if (index !in items.indices) return
+        if (index !in 0 until displayCount) return
         currentIndex = index
         recycler()?.let { r ->
             for (i in 0 until r.childCount) {
                 val holder = r.getChildViewHolder(r.getChildAt(i)) as? PageHolder ?: continue
                 if (holder.bindingAdapterPosition == index) {
-                    if (options.autoPlay) holder.play(items[index].campaignKey, isMuted)
+                    if (options.autoPlay) holder.play(pageAt(index).campaignKey, isMuted)
                 } else {
                     holder.stop()
                 }
             }
         }
-        if (notify) onPageChanged?.invoke(index, items[index])
-        if (index >= items.size - 1 - options.prefetchThreshold) loadNextPage()
+        if (notify) onPageChanged?.invoke(index % items.size, pageAt(index))
+        if (!exhausted && index >= items.size - 1 - options.prefetchThreshold) loadNextPage()
+        notifyEndIfNeeded()
     }
 
     private fun currentHolder(): PageHolder? =
@@ -240,7 +259,7 @@ class ShopliveFeedView @JvmOverloads constructor(
     // region Adapter
 
     private inner class PageAdapter : RecyclerView.Adapter<PageHolder>() {
-        override fun getItemCount() = items.size
+        override fun getItemCount() = displayCount
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
             val player = ShoplivePlayerView(parent.context).apply {
@@ -263,7 +282,7 @@ class ShopliveFeedView @JvmOverloads constructor(
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
             if (position == currentIndex && options.autoPlay) {
-                holder.play(items[position].campaignKey, isMuted)
+                holder.play(pageAt(position).campaignKey, isMuted)
             } else {
                 holder.stop()
             }

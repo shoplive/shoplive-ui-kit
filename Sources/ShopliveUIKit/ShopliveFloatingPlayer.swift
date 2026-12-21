@@ -73,7 +73,9 @@ public final class ShopliveFloatingPlayer {
         func player(_ player: any ShoplivePlayerControlling, didReceive event: ShoplivePlayerEvent) {
             MainActor.assumeIsolated {
                 owner?.onPlayerEvent?(event)
-                if case .stateChanged(.closed(let reason)) = event {
+                // A replaced player closes later. Ignore it, or it would clear the new player.
+                if case .stateChanged(.closed(let reason)) = event,
+                   let current = owner?.player, current === player as AnyObject {
                     owner?.player = nil
                     owner?.campaignKey = nil
                     owner?.onClosed?(reason)

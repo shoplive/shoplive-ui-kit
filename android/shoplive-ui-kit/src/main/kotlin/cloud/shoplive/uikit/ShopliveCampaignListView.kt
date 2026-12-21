@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import cloud.shoplive.core.publicsurface.ShopliveError
@@ -123,8 +124,12 @@ class ShopliveCampaignListView @JvmOverloads constructor(
         recycler.addItemDecoration(spacing)
         recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                val lm = rv.layoutManager as? LinearLayoutManager ?: return
-                if (lm.findLastVisibleItemPosition() >= data.size - 1 - this@ShopliveCampaignListView.options.prefetchThreshold) {
+                val last = when (val lm = rv.layoutManager) {
+                    is LinearLayoutManager -> lm.findLastVisibleItemPosition() // also GridLayoutManager
+                    is StaggeredGridLayoutManager -> lm.findLastVisibleItemPositions(null).maxOrNull() ?: -1
+                    else -> return
+                }
+                if (last >= data.size - 1 - this@ShopliveCampaignListView.options.prefetchThreshold) {
                     loadNextPage()
                 }
             }

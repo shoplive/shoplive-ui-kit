@@ -85,6 +85,14 @@ public final class ShopliveFeedView: UIView {
     private var nextPage = ShopliveCampaignListRequest.minPage
     private var exhausted = false
     private var isLoading = false
+    private var reachedEndSent = false
+    /// An infinite feed repeats the loaded pages this many times. The page list stays small and no page is requested twice.
+    private static let loopRepeat = 1000
+
+    /// True when every page is loaded and the feed repeats them.
+    private var looping: Bool { options.isInfinite && exhausted && !pages.isEmpty }
+    private var displayCount: Int { looping ? pages.count * Self.loopRepeat : pages.count }
+    private func page(at index: Int) -> Page { pages[index % pages.count] }
     private var generation = 0
     private let layout = UICollectionViewFlowLayout()
     private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -148,16 +156,18 @@ public final class ShopliveFeedView: UIView {
         nextPage = ShopliveCampaignListRequest.minPage
         exhausted = false
         isLoading = false
+        reachedEndSent = false
         currentIndex = 0
         collectionView.reloadData()
+        collectionView.setContentOffset(.zero, animated: false)
         loadNextPage()
     }
 
     private func loadNextPage() {
         guard !isLoading, !exhausted else { return }
         if let keys = options.campaignKeys {
-            if !pages.isEmpty && !options.isInfinite { finishAtEnd(); return }
-            append(keys.map { Page(campaignKey: $0, campaign: nil) })
+            // Keys are a fixed list: load them once, then the feed is complete.
+            append(keys.map { Page(campaignKey: $0, campaign: nil) }, exhausted: true)
             return
         }
         isLoading = true
@@ -178,17 +188,15 @@ public final class ShopliveFeedView: UIView {
         guard token == generation else { return }
         isLoading = false
         let atEnd = !response.hasMore
-        if !atEnd {
-            nextPage += 1
-        } else if options.isInfinite && !response.campaigns.isEmpty {
-            nextPage = ShopliveCampaignListRequest.minPage
-        }
-        append(response.campaigns.map { Page(campaignKey: $0.campaignKey, campaign: $0) })
-        if atEnd && !(options.isInfinite && !response.campaigns.isEmpty) { finishAtEnd() }
+        if !atEnd { nextPage += 1 }
+        append(response.campaigns.map { Page(campaignKey: $0.campaignKey, campaign: $0) }, exhausted: atEnd)
     }
 
-    private func finishAtEnd() {
-        exhausted = true
+    /// Calls `onReachedEnd` once, when the user is on the last page of a finite feed.
+    private func notifyEndIfNeeded() {
+        guard exhausted, !options.isInfinite, !reachedEndSent,
+              pages.isEmpty || currentIndex == pages.count - 1 else { return }
+        reachedEndSent = true
         onReachedEnd?()
     }
 
@@ -198,21 +206,25 @@ public final class ShopliveFeedView: UIView {
         onLoadError?(error)
     }
 
-    private func append(_ newPages: [Page]) {
-        guard !newPages.isEmpty else { return }
-        let start = pages.count
+    /// Adds pages. `exhausted` is set first, so the last response never triggers another request.
+    private func append(_ newPages: [Page], exhausted isLast: Bool) {
+        let before = displayCount
         pages.append(contentsOf: newPages)
-        if start == 0 {
+        exhausted = isLast
+        let after = displayCount
+        if before == 0 && after > 0 {
             collectionView.reloadData()
+            collectionView.setContentOffset(.zero, animated: false)
             collectionView.layoutIfNeeded()
             activate(index: 0)
-        } else {
-            collectionView.insertItems(at: (start..<pages.count).map { IndexPath(item: $0, section: 0) })
+        } else if after > before {
+            collectionView.insertItems(at: (before..<after).map { IndexPath(item: $0, section: 0) })
         }
+        notifyEndIfNeeded()
     }
 
     private func loadMoreIfNeeded() {
-        guard currentIndex >= pages.count - 1 - options.prefetchThreshold else { return }
+        guard !exhausted, currentIndex >= pages.count - 1 - options.prefetchThreshold else { return }
         loadNextPage()
     }
 
@@ -220,7 +232,7 @@ public final class ShopliveFeedView: UIView {
 
     /// Scrolls to a page.
     public func scrollTo(index: Int, animated: Bool) {
-        guard pages.indices.contains(index) else { return }
+        guard index >= 0, index < displayCount else { return }
         let position: UICollectionView.ScrollPosition = options.direction == .horizontal ? .left : .top
         collectionView.scrollToItem(at: IndexPath(item: index, section: 0), at: position, animated: animated)
         if !animated { activate(index: index) }
@@ -233,7 +245,7 @@ public final class ShopliveFeedView: UIView {
 
     /// Plays the visible page again after `stopAll()`.
     public func resume() {
-        guard pages.indices.contains(currentIndex) else { return }
+        guard currentIndex < displayCount else { return }
         activate(index: currentIndex, notify: false)
     }
 
@@ -242,25 +254,26 @@ public final class ShopliveFeedView: UIView {
     }
 
     private func activate(index: Int, notify: Bool = true) {
-        guard pages.indices.contains(index) else { return }
+        guard index >= 0, index < displayCount else { return }
         currentIndex = index
         for case let cell as PageCell in collectionView.visibleCells {
             guard let path = collectionView.indexPath(for: cell) else { continue }
             if path.item == index {
-                if options.autoPlay { cell.play(pages[index].campaignKey, muted: isMuted) }
+                if options.autoPlay { cell.play(page(at: index).campaignKey, muted: isMuted) }
             } else {
                 cell.stop()
             }
         }
-        if notify { onPageChanged?(index, pages[index]) }
+        if notify { onPageChanged?(index % pages.count, page(at: index)) }
         loadMoreIfNeeded()
+        notifyEndIfNeeded()
     }
 }
 
 // MARK: - Data source / delegate
 
 extension ShopliveFeedView: UICollectionViewDataSource, UICollectionViewDelegate {
-    public func collectionView(_ cv: UICollectionView, numberOfItemsInSection section: Int) -> Int { pages.count }
+    public func collectionView(_ cv: UICollectionView, numberOfItemsInSection section: Int) -> Int { displayCount }
 
     public func collectionView(_ cv: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = cv.dequeueReusableCell(withReuseIdentifier: PageCell.reuseId, for: indexPath) as! PageCell
@@ -270,7 +283,7 @@ extension ShopliveFeedView: UICollectionViewDataSource, UICollectionViewDelegate
             return player
         }
         if indexPath.item == currentIndex, options.autoPlay {
-            cell.play(pages[indexPath.item].campaignKey, muted: isMuted)
+            cell.play(page(at: indexPath.item).campaignKey, muted: isMuted)
         }
         return cell
     }

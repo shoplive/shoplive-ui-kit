@@ -175,7 +175,7 @@ Only the visible page plays. The next page of campaigns is requested before the 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `direction` | vertical | Scroll direction |
-| `isInfinite` | true | Start over at the end, or stop and call `onReachedEnd` |
+| `isInfinite` | true | Repeat the loaded pages after the last one, or stop and call `onReachedEnd` |
 | `prefetchThreshold` | 3 | Request the next page when this many pages remain |
 | `campaignKeys` | none | Use your own keys instead of the server list |
 | `pageSize` / `statuses` / `order` | 10 / on-air + closed / descending | Server list query |
@@ -191,9 +191,9 @@ Only the visible page plays. The next page of campaigns is requested before the 
 | `onPlayerEvent(campaignKey, event)` | Any player event |
 | `onPlayerRequest(campaignKey, request)` | The player asks the app to act (see below) |
 | `onLoadError` | A campaign list request fails |
-| `onReachedEnd` | The last page is loaded and `isInfinite` is false |
+| `onReachedEnd` | The user reaches the last page and no more pages exist (`isInfinite` is false) |
 
-Methods: `reload()`, `scrollTo(index)`, `stopAll()`, `resume()`, and `isMuted`.
+Methods: `reload()`, `stopAll()`, `resume()`, and `isMuted`. To scroll, use `scrollTo(index:animated:)` on iOS and `scrollTo(index, smooth)` on Android.
 Changing `options` applies direction, scrolling and background at once. Call `reload()` after
 changing data options.
 

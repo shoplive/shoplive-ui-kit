@@ -12,4 +12,5 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
-      - run: gradle -p android :shoplive-ui-kit:assembleRelease
+      - run: ./gradlew :shoplive-ui-kit:assembleRelease
+        working-directory: android

@@ -169,7 +169,11 @@ class ShopliveCampaignCardView @JvmOverloads constructor(
 
         imageTask?.cancel(true)
         poster.setImageDrawable(null)
-        imageTask = ShopliveImageLoader.load(item.posterUrl) { bitmap -> poster.setImageBitmap(bitmap) }
+        val requested = item
+        // A result can arrive after the card is reused. Apply it only to the same campaign.
+        imageTask = ShopliveImageLoader.load(item.posterUrl) { bitmap ->
+            if (this.item === requested) poster.setImageBitmap(bitmap)
+        }
     }
 
     /** Resets the card for reuse. */
