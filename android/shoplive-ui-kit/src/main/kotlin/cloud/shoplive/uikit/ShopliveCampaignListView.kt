@@ -62,6 +62,12 @@ class ShopliveCampaignListView @JvmOverloads constructor(
         /** Request the next page when this many items remain. */
         val prefetchThreshold: Int = 4,
 
+        // Impression log
+        /** A card counts as an impression when this share of it is visible (0 to 1). */
+        val impressionVisibleRatio: Float = 0.5f,
+        /** ...and stays visible this long. 0 means at once. */
+        val impressionDwellMillis: Long = 0L,
+
         val card: ShopliveCampaignCardView.Style = ShopliveCampaignCardView.Style(),
     ) {
         companion object {
@@ -94,7 +100,14 @@ class ShopliveCampaignListView @JvmOverloads constructor(
     /** Called for every card before it is shown. Change the card here, for example to add a badge. */
     var cardConfigurator: ((card: ShopliveCampaignCardView, item: ShopliveCampaignListItem, position: Int) -> Unit)? = null
 
+    /** Called when a card is tapped. Use it for click logs. */
     var onSelect: ((ShopliveCampaignListItem) -> Unit)? = null
+
+    /**
+     * Called when a card is shown to the user, once for each item after each [reload].
+     * Set [Options.impressionVisibleRatio] and [Options.impressionDwellMillis] to define "shown". Use it for impression logs.
+     */
+    var onImpression: ((item: ShopliveCampaignListItem, index: Int) -> Unit)? = null
     /** Called when the card action button is tapped. */
     var onActionTapped: ((ShopliveCampaignListItem) -> Unit)? = null
     var onLoadError: ((ShopliveError) -> Unit)? = null
@@ -108,6 +121,8 @@ class ShopliveCampaignListView @JvmOverloads constructor(
     private var hasMore = true
     private var loading: ShopliveCancellable? = null
     private var generation = 0
+    private val impressed = HashSet<String>()
+    private val pendingImpressions = HashMap<String, Runnable>()
 
     private val listAdapter = CardAdapter()
     private val recycler = RecyclerView(context).apply { clipToPadding = false }
@@ -124,6 +139,7 @@ class ShopliveCampaignListView @JvmOverloads constructor(
         recycler.addItemDecoration(spacing)
         recycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                checkImpressions()
                 val last = when (val lm = rv.layoutManager) {
                     is LinearLayoutManager -> lm.findLastVisibleItemPosition() // also GridLayoutManager
                     is StaggeredGridLayoutManager -> lm.findLastVisibleItemPositions(null).maxOrNull() ?: -1
@@ -134,10 +150,45 @@ class ShopliveCampaignListView @JvmOverloads constructor(
                 }
             }
         })
+        recycler.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> checkImpressions() }
         refresh.setOnRefreshListener { reload() }
         refresh.addView(recycler, LayoutParams(-1, -1))
         addView(refresh, LayoutParams(-1, -1))
         applyOptions()
+    }
+
+    /** Finds the cards that are shown enough, and reports each one once. */
+    private fun checkImpressions() {
+        val handler = onImpression ?: return
+        val visibleKeys = HashSet<String>()
+        val rect = Rect()
+        for (i in 0 until recycler.childCount) {
+            val child = recycler.getChildAt(i)
+            val position = recycler.getChildAdapterPosition(child)
+            if (position == RecyclerView.NO_POSITION || position !in data.indices) continue
+            val area = child.width.toLong() * child.height
+            if (area <= 0 || !child.getLocalVisibleRect(rect)) continue
+            if (rect.width().toLong() * rect.height() / area.toFloat() < options.impressionVisibleRatio) continue
+            val item = data[position]
+            val key = item.campaignKey
+            visibleKeys.add(key)
+            if (key in impressed || key in pendingImpressions) continue
+            if (options.impressionDwellMillis <= 0) {
+                impressed.add(key)
+                handler(item, position)
+            } else {
+                val task = Runnable {
+                    pendingImpressions.remove(key)
+                    impressed.add(key)
+                    handler(item, position)
+                }
+                pendingImpressions[key] = task
+                postDelayed(task, options.impressionDwellMillis)
+            }
+        }
+        // A card that left the screen before the dwell time is not an impression.
+        val gone = pendingImpressions.keys.filter { it !in visibleKeys }
+        for (key in gone) pendingImpressions.remove(key)?.let { removeCallbacks(it) }
     }
 
     private fun applyOptions() {
@@ -157,6 +208,9 @@ class ShopliveCampaignListView @JvmOverloads constructor(
     /** Clears the list and loads the first page. */
     fun reload() {
         generation++
+        pendingImpressions.values.forEach { removeCallbacks(it) }
+        pendingImpressions.clear()
+        impressed.clear()
         loading?.cancel()
         loading = null
         data.clear()

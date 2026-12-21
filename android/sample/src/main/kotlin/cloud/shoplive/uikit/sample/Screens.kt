@@ -22,6 +22,7 @@ import cloud.shoplive.uikit.ShopliveCampaignCardView
 import cloud.shoplive.uikit.ShopliveCampaignListView
 import cloud.shoplive.uikit.ShopliveCampaignPreviewView
 import cloud.shoplive.uikit.ShopliveFeedDirection
+import cloud.shoplive.uikit.ShopliveFeedScrollMode
 import cloud.shoplive.uikit.ShopliveFeedView
 import cloud.shoplive.uikit.ShopliveFloatingPlayer
 
@@ -102,6 +103,7 @@ class FeedScreen : Screen("Feed view") {
     override fun createView(context: Context): View {
         feed = ShopliveFeedView(context)
         status = statusLabel(context)
+        feed.onImpression = { index, page -> android.util.Log.d("ShopliveUIKit", "[impression] feed page $index ${page.campaignKey}") }
         feed.onPageChanged = { index, page -> status.text = "page $index · ${page.campaignKey}" }
         feed.onLoadError = { status.text = "load error: ${it.code} ${it.message}" }
         feed.onReachedEnd = { status.text = "reached end (isInfinite = false)" }
@@ -127,6 +129,9 @@ class FeedScreen : Screen("Feed view") {
         panel.section("Layout")
         panel.addSegment("Direction", listOf("Vertical", "Horizontal"), if (o.direction == ShopliveFeedDirection.VERTICAL) 0 else 1) {
             set { o -> o.copy(direction = if (it == 0) ShopliveFeedDirection.VERTICAL else ShopliveFeedDirection.HORIZONTAL) }
+        }
+        panel.addSegment("Scroll mode", listOf("Paging", "Momentum"), if (o.scrollMode == ShopliveFeedScrollMode.PAGING) 0 else 1) {
+            set { o -> o.copy(scrollMode = if (it == 0) ShopliveFeedScrollMode.PAGING else ShopliveFeedScrollMode.MOMENTUM) }
         }
         panel.addSwitch("Scroll enabled", o.isScrollEnabled) { v -> set { it.copy(isScrollEnabled = v) } }
         panel.addSegment("Background", listOf("Black", "Gray", "White"), 0) {

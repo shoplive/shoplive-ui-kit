@@ -3,8 +3,12 @@ package cloud.shoplive.uikit
 import android.content.Context
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.LinearSmoothScroller
+import androidx.recyclerview.widget.LinearSnapHelper
+import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
-import androidx.viewpager2.widget.ViewPager2
+import androidx.recyclerview.widget.SnapHelper
 import cloud.shoplive.core.publicsurface.ShopliveError
 import cloud.shoplive.player.ShopliveCampaignListCallback
 import cloud.shoplive.player.ShopliveCampaignListItem
@@ -22,6 +26,15 @@ import cloud.shoplive.player.ShoplivePlayerView
 
 /** Scroll direction of [ShopliveFeedView]. */
 enum class ShopliveFeedDirection { VERTICAL, HORIZONTAL }
+
+/** How the feed scrolls. */
+enum class ShopliveFeedScrollMode {
+    /** One page for each swipe. The page snaps into place. */
+    PAGING,
+
+    /** The feed flows by momentum, and the last page it reaches snaps into place. */
+    MOMENTUM,
+}
 
 /**
  * A paging feed of Shoplive campaigns. Each page hosts one [ShoplivePlayerView].
@@ -51,6 +64,7 @@ class ShopliveFeedView @JvmOverloads constructor(
         // Layout
         val direction: ShopliveFeedDirection = ShopliveFeedDirection.VERTICAL,
         val isScrollEnabled: Boolean = true,
+        val scrollMode: ShopliveFeedScrollMode = ShopliveFeedScrollMode.PAGING,
         val backgroundColor: Int = 0xFF000000.toInt(),
 
         // Data source
@@ -72,6 +86,8 @@ class ShopliveFeedView @JvmOverloads constructor(
         /** Start playing when a page becomes visible. */
         val autoPlay: Boolean = true,
         val muteOnStart: Boolean = true,
+        /** The page counts as an impression after it stays visible this long. 0 means at once. */
+        val impressionDwellMillis: Long = 0L,
         /**
          * Pages after the visible one that are loaded and played muted in advance, so they start with no buffering.
          * The value is capped by [prefetchThreshold]. Use 0 to turn it off. Each warm page is one more running player.
@@ -90,6 +106,12 @@ class ShopliveFeedView @JvmOverloads constructor(
 
     /** Called when the visible page changes. */
     var onPageChanged: ((index: Int, page: Page) -> Unit)? = null
+
+    /**
+     * Called when a page is shown to the user: it is the visible page and it stayed visible for
+     * [Options.impressionDwellMillis]. Use it for impression logs. It is called once for each time the page is shown.
+     */
+    var onImpression: ((index: Int, page: Page) -> Unit)? = null
     /** Player events of every page. */
     var onPlayerEvent: ((campaignKey: String, event: ShoplivePlayerEvent) -> Unit)? = null
     /** Player requests (navigation, coupon, custom action). The app must handle them. */
@@ -138,39 +160,89 @@ class ShopliveFeedView @JvmOverloads constructor(
     private var generation = 0
 
     private val pageAdapter = PageAdapter()
-    private val pager = ViewPager2(context).apply {
-        offscreenPageLimit = 1 // raised in applyOptions() to keep the warm pages attached
+    private inner class FeedLayoutManager : LinearLayoutManager(context) {
+        var userScroll = true
+        override fun canScrollVertically() = userScroll && super.canScrollVertically()
+        override fun canScrollHorizontally() = userScroll && super.canScrollHorizontally()
+
+        /** Lays out the warm pages ahead, so their players are attached before the user swipes. */
+        override fun calculateExtraLayoutSpace(state: RecyclerView.State, extraLayoutSpace: IntArray) {
+            val size = if (orientation == VERTICAL) height else width
+            extraLayoutSpace[0] = size * warmDistance
+            extraLayoutSpace[1] = size * warmDistance
+        }
+    }
+
+    private val feedLayoutManager = FeedLayoutManager()
+    private var snapHelper: SnapHelper? = null
+    private var appliedMode: ShopliveFeedScrollMode? = null
+    private val feedRecycler = RecyclerView(context).apply {
+        layoutManager = feedLayoutManager
         adapter = pageAdapter
-        registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
-            override fun onPageSelected(position: Int) {
-                if (position != currentIndex) activate(position, notify = !recentering)
+        itemAnimator = null
+        overScrollMode = OVER_SCROLL_NEVER
+        addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                // Paging follows the page that fills most of the screen. Audio and video switch together.
+                // In momentum mode the feed waits until it stops, so no page in the middle of a fling starts to play.
+                if (recentering || options.scrollMode == ShopliveFeedScrollMode.MOMENTUM &&
+                    rv.scrollState == RecyclerView.SCROLL_STATE_SETTLING) return
+                dominantIndex()?.let { if (it != currentIndex) activate(it) }
             }
 
-            override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
-                // Follow the page that fills most of the screen. Audio and video switch together, before the scroll settles.
-                if (recentering) return
-                val dominant = if (positionOffset >= 0.5f) position + 1 else position
-                if (dominant != currentIndex && dominant in 0 until displayCount) activate(dominant)
-            }
-
-            override fun onPageScrollStateChanged(state: Int) {
-                if (state == ViewPager2.SCROLL_STATE_IDLE) recenterIfNeeded()
+            override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+                when (state) {
+                    RecyclerView.SCROLL_STATE_SETTLING ->
+                        // A fling started: silence the pages until the feed stops.
+                        if (options.scrollMode == ShopliveFeedScrollMode.MOMENTUM) muteAll()
+                    RecyclerView.SCROLL_STATE_IDLE -> {
+                        val dominant = dominantIndex()
+                        if (dominant != null && dominant != currentIndex) activate(dominant) else reconcile()
+                        recenterIfNeeded()
+                    }
+                }
             }
         })
     }
 
     init {
-        addView(pager, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(feedRecycler, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         applyOptions()
     }
 
     private fun applyOptions() {
-        pager.orientation = if (options.direction == ShopliveFeedDirection.HORIZONTAL)
-            ViewPager2.ORIENTATION_HORIZONTAL else ViewPager2.ORIENTATION_VERTICAL
-        pager.isUserInputEnabled = options.isScrollEnabled
-        pager.offscreenPageLimit = maxOf(1, warmDistance)
+        feedLayoutManager.orientation = if (options.direction == ShopliveFeedDirection.HORIZONTAL)
+            LinearLayoutManager.HORIZONTAL else LinearLayoutManager.VERTICAL
+        feedLayoutManager.userScroll = options.isScrollEnabled
+        if (appliedMode != options.scrollMode) {
+            appliedMode = options.scrollMode
+            snapHelper?.attachToRecyclerView(null)
+            snapHelper = when (options.scrollMode) {
+                ShopliveFeedScrollMode.PAGING -> PagerSnapHelper()
+                ShopliveFeedScrollMode.MOMENTUM -> LinearSnapHelper()
+            }.also { it.attachToRecyclerView(feedRecycler) }
+        }
         setBackgroundColor(options.backgroundColor)
     }
+
+    /** The page that fills most of the screen, or null when nothing is laid out. */
+    private fun dominantIndex(): Int? {
+        val first = feedLayoutManager.findFirstVisibleItemPosition()
+        if (first < 0) return null
+        val view = feedLayoutManager.findViewByPosition(first) ?: return null
+        val vertical = feedLayoutManager.orientation == LinearLayoutManager.VERTICAL
+        val size = if (vertical) feedRecycler.height else feedRecycler.width
+        if (size == 0) return null
+        val visible = if (vertical) view.bottom else view.right
+        return (if (visible >= size / 2) first else first + 1).coerceAtMost(displayCount - 1)
+    }
+
+    private fun muteAll() {
+        val r = recycler() ?: return
+        for (i in 0 until r.childCount) (r.getChildViewHolder(r.getChildAt(i)) as? PageHolder)?.player?.isMuted = true
+    }
+
+    private fun jumpTo(index: Int) = feedLayoutManager.scrollToPositionWithOffset(index, 0)
 
     /** Clears the feed and loads the first page. */
     fun reload() {
@@ -183,7 +255,7 @@ class ShopliveFeedView @JvmOverloads constructor(
         reachedEndSent = false
         currentIndex = 0
         pageAdapter.notifyDataSetChanged()
-        pager.setCurrentItem(0, false)
+        jumpTo(0)
         loadNextPage()
     }
 
@@ -192,7 +264,17 @@ class ShopliveFeedView @JvmOverloads constructor(
         if (index !in items.indices) return
         // In a rotating feed, go to the nearest view of that page in the current rotation.
         val target = if (looping) currentIndex - currentIndex % cycleLength + index else index
-        pager.setCurrentItem(target, smooth)
+        if (smooth) {
+            val scroller = object : LinearSmoothScroller(context) {
+                override fun getVerticalSnapPreference() = SNAP_TO_START
+                override fun getHorizontalSnapPreference() = SNAP_TO_START
+            }
+            scroller.targetPosition = target
+            feedLayoutManager.startSmoothScroll(scroller)
+        } else {
+            jumpTo(target)
+            activate(target)
+        }
     }
 
     /** Stops every page (for example when the screen is hidden). */
@@ -252,7 +334,7 @@ class ShopliveFeedView @JvmOverloads constructor(
         val after = displayCount
         if (after > before) pageAdapter.notifyItemRangeInserted(before, after - before)
         if (before == 0 && after > 0) {
-            pager.setCurrentItem(0, false)
+            jumpTo(0)
             activate(0)
         }
         if (before > 0) recenterIfNeeded() // the feed starts to rotate
@@ -265,20 +347,41 @@ class ShopliveFeedView @JvmOverloads constructor(
         val margin = cycleLength * 10
         if (currentIndex >= margin && currentIndex < displayCount - margin) return
         recentering = true
-        pager.setCurrentItem(loopCenter + currentIndex % cycleLength, false)
+        val target = loopCenter + currentIndex % cycleLength
+        jumpTo(target)
+        activate(target, notify = false)
         recentering = false
     }
 
-    private fun recycler(): RecyclerView? = pager.getChildAt(0) as? RecyclerView
+    private fun recycler(): RecyclerView? = feedRecycler
 
     private fun activate(index: Int, notify: Boolean = true) {
         if (index !in 0 until displayCount) return
         currentIndex = index
         reconcile()
-        if (notify) onPageChanged?.invoke(index % items.size, pageAt(index))
+        if (notify) {
+            onPageChanged?.invoke(index % items.size, pageAt(index))
+            notifyImpression(index)
+        }
         if (!exhausted && index >= items.size - 1 - options.prefetchThreshold) loadNextPage()
         notifyEndIfNeeded()
     }
+
+    private fun notifyImpression(index: Int) {
+        val handler = onImpression ?: return
+        val fire = Runnable {
+            if (currentIndex == index && index in 0 until displayCount) handler(index % items.size, pageAt(index))
+        }
+        removeCallbacks(impressionTask)
+        if (options.impressionDwellMillis <= 0) {
+            fire.run()
+        } else {
+            impressionTask = fire
+            postDelayed(fire, options.impressionDwellMillis)
+        }
+    }
+
+    private var impressionTask: Runnable = Runnable {}
 
     private val warmDistance get() = maxOf(0, minOf(options.warmPages, options.prefetchThreshold))
 

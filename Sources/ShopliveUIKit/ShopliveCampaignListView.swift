@@ -38,6 +38,12 @@ public final class ShopliveCampaignListView: UIView {
 
         public var card = ShopliveCampaignCardView.Style()
 
+        // Impression log
+        /// A card counts as an impression when this share of it is visible (0 to 1).
+        public var impressionVisibleRatio: CGFloat = 0.5
+        /// ...and stays visible this long (seconds). 0 means at once.
+        public var impressionDwell: TimeInterval = 0
+
         public init() {}
 
         /// Scheduled broadcasts: not started yet, soonest first, with the schedule and an action button.
@@ -59,7 +65,11 @@ public final class ShopliveCampaignListView: UIView {
     public var collectionView: UICollectionView { internalCollectionView }
     /// Called for every card before it is shown. Change the card here, for example to add a badge.
     public var cardConfigurator: ((_ card: ShopliveCampaignCardView, _ item: ShopliveCampaignListItem, _ indexPath: IndexPath) -> Void)?
+    /// Called when a card is tapped. Use it for click logs.
     public var onSelect: ((ShopliveCampaignListItem) -> Void)?
+    /// Called when a card is shown to the user, once for each item after each `reload()`.
+    /// Set `Options.impressionVisibleRatio` and `Options.impressionDwell` to define "shown". Use it for impression logs.
+    public var onImpression: ((_ item: ShopliveCampaignListItem, _ index: Int) -> Void)?
     /// Called when the card action button is tapped.
     public var onActionTapped: ((ShopliveCampaignListItem) -> Void)?
     public var onLoadError: ((Error) -> Void)?
@@ -72,6 +82,8 @@ public final class ShopliveCampaignListView: UIView {
     private var hasMore = true
     private var isLoading = false
     private var generation = 0
+    private var impressed = Set<String>()
+    private var pendingImpressions: [String: DispatchWorkItem] = [:]
     private let layout = UICollectionViewFlowLayout()
     private lazy var internalCollectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
     private let refreshControl = UIRefreshControl()
@@ -129,6 +141,9 @@ public final class ShopliveCampaignListView: UIView {
     /// Clears the list and loads the first page.
     public func reload() {
         generation += 1
+        pendingImpressions.values.forEach { $0.cancel() }
+        pendingImpressions = [:]
+        impressed = []
         items = []
         nextPage = ShopliveCampaignListRequest.minPage
         hasMore = true
@@ -169,7 +184,45 @@ public final class ShopliveCampaignListView: UIView {
             internalCollectionView.insertItems(at: (start..<items.count).map { IndexPath(item: $0, section: 0) })
         }
         onLoaded?(response.campaigns, hasMore)
+        DispatchQueue.main.async { [weak self] in self?.checkImpressions() }
     }
+
+    /// Finds the cards that are shown enough, and reports each one once.
+    private func checkImpressions() {
+        guard onImpression != nil else { return }
+        let visibleRect = internalCollectionView.bounds
+        var visibleKeys = Set<String>()
+        for cell in internalCollectionView.visibleCells {
+            guard let path = internalCollectionView.indexPath(for: cell), items.indices.contains(path.item) else { continue }
+            let area = cell.frame.width * cell.frame.height
+            let overlap = cell.frame.intersection(visibleRect)
+            guard area > 0, !overlap.isNull, overlap.width * overlap.height / area >= options.impressionVisibleRatio else { continue }
+            let item = items[path.item]
+            let key = item.campaignKey
+            visibleKeys.insert(key)
+            if impressed.contains(key) || pendingImpressions[key] != nil { continue }
+            if options.impressionDwell <= 0 {
+                impressed.insert(key)
+                onImpression?(item, path.item)
+            } else {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.pendingImpressions[key] = nil
+                    self.impressed.insert(key)
+                    self.onImpression?(item, path.item)
+                }
+                pendingImpressions[key] = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + options.impressionDwell, execute: work)
+            }
+        }
+        // A card that left the screen before the dwell time is not an impression.
+        for (key, work) in pendingImpressions where !visibleKeys.contains(key) {
+            work.cancel()
+            pendingImpressions[key] = nil
+        }
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) { checkImpressions() }
 
     private func didFail(_ error: Error, token: Int) {
         guard token == generation else { return }
@@ -215,6 +268,7 @@ extension ShopliveCampaignListView: UICollectionViewDataSource, UICollectionView
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        checkImpressions()
         if !isCustom { layout.invalidateLayout() }
     }
 }

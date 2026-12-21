@@ -1,6 +1,14 @@
 import UIKit
 import ShoplivePlayerSDK
 
+/// How the feed scrolls.
+public enum ShopliveFeedScrollMode {
+    /// One page for each swipe. The page snaps into place.
+    case paging
+    /// The feed flows by momentum, and the last page it reaches snaps into place.
+    case momentum
+}
+
 /// Scroll direction of `ShopliveFeedView`.
 public enum ShopliveFeedDirection {
     case vertical
@@ -31,6 +39,7 @@ public final class ShopliveFeedView: UIView {
         // Layout
         public var direction: ShopliveFeedDirection = .vertical
         public var isScrollEnabled: Bool = true
+        public var scrollMode: ShopliveFeedScrollMode = .paging
         public var bounces: Bool = true
         public var showsScrollIndicator: Bool = false
         public var backgroundColor: UIColor = .black
@@ -53,6 +62,8 @@ public final class ShopliveFeedView: UIView {
         /// Start playing when a page becomes visible.
         public var autoPlay: Bool = true
         public var muteOnStart: Bool = true
+        /// A page counts as an impression after it stays visible this long (seconds). 0 means at once.
+        public var impressionDwell: TimeInterval = 0
         /// Pages after the visible one that are loaded and played muted in advance, so they start with no buffering.
         /// The value is capped by `prefetchThreshold`. Use 0 to turn it off. Each warm page is one more running player.
         public var warmPages: Int = 1
@@ -68,6 +79,9 @@ public final class ShopliveFeedView: UIView {
 
     /// Called when the visible page changes.
     public var onPageChanged: ((_ index: Int, _ page: Page) -> Void)?
+    /// Called when a page is shown to the user: it is the visible page and it stayed visible for
+    /// `Options.impressionDwell`. Use it for impression logs. It is called once for each time the page is shown.
+    public var onImpression: ((_ index: Int, _ page: Page) -> Void)?
     /// Player events of every page.
     public var onPlayerEvent: ((_ campaignKey: String, _ event: ShoplivePlayerEvent) -> Void)?
     /// Player requests (navigation, coupon, custom action). The app must handle them.
@@ -119,6 +133,7 @@ public final class ShopliveFeedView: UIView {
     /// Holds warm players that have no visible cell yet. It lies outside the feed bounds, and the feed clips it.
     private let warmHost = UIView()
     private var isRecentering = false
+    private var impressionWork: DispatchWorkItem?
     private let layout = UICollectionViewFlowLayout()
     private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
 
@@ -139,7 +154,7 @@ public final class ShopliveFeedView: UIView {
         addSubview(warmHost)
         layout.minimumLineSpacing = 0
         layout.minimumInteritemSpacing = 0
-        collectionView.isPagingEnabled = true
+        collectionView.isPagingEnabled = true // changed by applyOptions()
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.dataSource = self
         collectionView.delegate = self
@@ -159,6 +174,10 @@ public final class ShopliveFeedView: UIView {
         backgroundColor = options.backgroundColor
         collectionView.backgroundColor = options.backgroundColor
         collectionView.isScrollEnabled = options.isScrollEnabled
+        let momentum = options.scrollMode == .momentum
+        // Momentum mode turns paging off and snaps in scrollViewWillEndDragging.
+        collectionView.isPagingEnabled = !momentum
+        collectionView.decelerationRate = momentum ? .normal : .fast
         collectionView.bounces = options.bounces
         collectionView.showsVerticalScrollIndicator = options.showsScrollIndicator && !horizontal
         collectionView.showsHorizontalScrollIndicator = options.showsScrollIndicator && horizontal
@@ -319,9 +338,28 @@ public final class ShopliveFeedView: UIView {
         guard index >= 0, index < displayCount else { return }
         currentIndex = index
         reconcile()
-        if notify { onPageChanged?(index % pages.count, page(at: index)) }
+        if notify {
+            onPageChanged?(index % pages.count, page(at: index))
+            notifyImpression(index)
+        }
         loadMoreIfNeeded()
         notifyEndIfNeeded()
+    }
+
+    private func notifyImpression(_ index: Int) {
+        impressionWork?.cancel()
+        guard onImpression != nil else { return }
+        let fire = { [weak self] in
+            guard let self, self.currentIndex == index, index < self.displayCount else { return }
+            self.onImpression?(index % self.pages.count, self.page(at: index))
+        }
+        if options.impressionDwell <= 0 {
+            fire()
+        } else {
+            let work = DispatchWorkItem(block: fire)
+            impressionWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + options.impressionDwell, execute: work)
+        }
     }
 
     // MARK: Playback
@@ -406,11 +444,31 @@ extension ShopliveFeedView: UICollectionViewDataSource, UICollectionViewDelegate
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // Follow the page that fills most of the screen. Audio and video switch together, before the scroll settles.
         guard !isRecentering, scrollView.isDragging || scrollView.isDecelerating else { return }
+        // In momentum mode, wait until the feed stops. No page in the middle of a fling starts to play.
+        if options.scrollMode == .momentum && scrollView.isDecelerating { return }
         let horizontal = options.direction == .horizontal
         let size = max(horizontal ? scrollView.bounds.width : scrollView.bounds.height, 1)
         let offset = horizontal ? scrollView.contentOffset.x : scrollView.contentOffset.y
         let index = min(max(Int((offset / size).rounded()), 0), displayCount - 1)
         if index != currentIndex { activate(index: index) }
+    }
+
+    public func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard options.scrollMode == .momentum else { return }
+        // Let the feed flow, then stop exactly on a page.
+        let horizontal = options.direction == .horizontal
+        let size = max(horizontal ? scrollView.bounds.width : scrollView.bounds.height, 1)
+        let proposed = horizontal ? targetContentOffset.pointee.x : targetContentOffset.pointee.y
+        let page = min(max((proposed / size).rounded(), 0), CGFloat(displayCount - 1))
+        if horizontal { targetContentOffset.pointee.x = page * size } else { targetContentOffset.pointee.y = page * size }
+        // The feed will pass other pages. Silence it until it stops.
+        if Int(page) != currentIndex { for slot in slots.values { slot.player.isMuted = true } }
+    }
+
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { settle(scrollView) }
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle(scrollView) }
@@ -421,7 +479,7 @@ extension ShopliveFeedView: UICollectionViewDataSource, UICollectionViewDelegate
         let size = max(horizontal ? scrollView.bounds.width : scrollView.bounds.height, 1)
         let offset = horizontal ? scrollView.contentOffset.x : scrollView.contentOffset.y
         let index = Int((offset / size).rounded())
-        if index != currentIndex { activate(index: index) }
+        if index != currentIndex { activate(index: index) } else { reconcile() }
         recenterIfNeeded()
     }
 }

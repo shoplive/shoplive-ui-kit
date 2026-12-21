@@ -177,6 +177,8 @@ Only the visible page plays. The next page of campaigns is requested before the 
 | `direction` | vertical | Scroll direction |
 | `isInfinite` | true | Rotate the pages in both directions, or stop at the last page and call `onReachedEnd`. A feed with fewer than 4 pages is repeated up to 4 views. |
 | `prefetchThreshold` | 3 | Request the next page when this many pages remain |
+| `scrollMode` | paging | `paging`: one page for each swipe. `momentum`: the feed flows, then snaps to the last page it reaches. |
+| `impressionDwell` (Android: `impressionDwellMillis`) | 0 | A page counts as an impression after it stays visible this long |
 | `warmPages` | 1 | Pages ahead that load and play muted in advance, so they start with no buffering. Capped by `prefetchThreshold`. 0 turns it off. Each warm page is one more running player. |
 | `campaignKeys` | none | Use your own keys instead of the server list |
 | `pageSize` / `statuses` / `order` | 10 / on-air + closed / descending | Server list query |
@@ -189,6 +191,7 @@ Only the visible page plays. The next page of campaigns is requested before the 
 | Callback | When |
 | --- | --- |
 | `onPageChanged(index, page)` | The visible page changes |
+| `onImpression(index, page)` | A page is shown and stayed visible for `impressionDwell`. Use it for impression logs |
 | `onPlayerEvent(campaignKey, event)` | Any player event |
 | `onPlayerRequest(campaignKey, request)` | The player asks the app to act (see below) |
 | `onLoadError` | A campaign list request fails |
@@ -204,6 +207,24 @@ changing data options.
 - The visible page changes when a page fills more than half of the screen. Audio and video switch together, before the scroll ends.
 - A warm page keeps its player. When it becomes visible, the feed only unmutes it. The video does not load again.
 - The Shoplive SDK has no prepare or pause API. Warm start therefore means "play muted early". Set `warmPages` to 0 if the extra players cost too much.
+
+### Impression and click logs
+
+Bind closures to log what the user sees and taps. The kit sends no log by itself.
+
+| View | Impression | Click |
+| --- | --- | --- |
+| Feed | `onImpression(index, page)` | The player draws the page, so taps go to the player. Use `onPlayerRequest` for actions such as a product tap. |
+| Campaign list | `onImpression(item, index)`, set by `impressionVisibleRatio` and `impressionDwell` | `onSelect(item)` for the card, `onActionTapped(item)` for the button |
+| Campaign card | Use the list, or call your own check | `onActionTapped(item)` |
+
+```swift
+feed.onImpression = { index, page in Analytics.log("feed_impression", page.campaignKey) }
+list.onImpression = { item, index in Analytics.log("card_impression", item.campaignKey) }
+list.onSelect = { item in Analytics.log("card_click", item.campaignKey) }
+```
+
+A list item is reported once for each `reload()`. A feed page is reported each time it is shown again.
 
 ## Campaign list, carousel and upcoming broadcasts
 

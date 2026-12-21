@@ -23,6 +23,7 @@ final class FeedScreen: UIViewController {
             status.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
             status.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
         ])
+        feed.onImpression = { index, page in print("[impression] feed page \(index) \(page.campaignKey)") }
         feed.onPageChanged = { [weak self] index, page in self?.status.text = "page \(index) · \(page.campaignKey)" }
         feed.onLoadError = { [weak self] in self?.status.text = "load error: \($0)" }
         feed.onReachedEnd = { [weak self] in self?.status.text = "reached end (isInfinite = false)" }
@@ -52,6 +53,9 @@ final class FeedScreen: UIViewController {
         p.addSwitch("Scroll enabled", o.isScrollEnabled) { [unowned self] in feed.options.isScrollEnabled = $0 }
         p.addSwitch("Bounces", o.bounces) { [unowned self] in feed.options.bounces = $0 }
         p.addSwitch("Scroll indicator", o.showsScrollIndicator) { [unowned self] in feed.options.showsScrollIndicator = $0 }
+        p.addSegment("Scroll mode", ["Paging", "Momentum"], o.scrollMode == .paging ? 0 : 1) { [unowned self] in
+            feed.options.scrollMode = $0 == 0 ? .paging : .momentum
+        }
         p.addSegment("Background", ["Black", "Gray", "White"], 0) { [unowned self] in
             feed.options.backgroundColor = [UIColor.black, .darkGray, .white][$0]
         }
