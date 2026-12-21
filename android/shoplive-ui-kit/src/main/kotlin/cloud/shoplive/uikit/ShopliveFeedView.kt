@@ -110,15 +110,24 @@ class ShopliveFeedView @JvmOverloads constructor(
     private var exhausted = false
     private var reachedEndSent = false
 
-    /** True when every page is loaded and the feed repeats them. */
+    private var recentering = false
+
+    /** True when every page is loaded and the feed rotates them. */
     private val looping get() = options.isInfinite && exhausted && items.isNotEmpty()
 
-    /** An infinite feed repeats the loaded pages. The list stays small and no page is requested twice. */
-    private val displayCount get() = if (looping) items.size * LOOP_REPEAT else items.size
+    private val displayCount get() = if (looping) cycleLength * LOOP_BLOCKS else items.size
+
+    /** Views in one rotation: the page count, repeated until it is at least [MIN_CYCLE]. */
+    private val cycleLength get() = items.size * ((MIN_CYCLE + items.size - 1) / items.size)
+    private val loopCenter get() = cycleLength * LOOP_BLOCKS / 2
     private fun pageAt(index: Int) = items[index % items.size]
 
     private companion object {
-        const val LOOP_REPEAT = 1000
+        /** A short list is repeated up to this many views, so the next view is ready before the user swipes. */
+        const val MIN_CYCLE = 4
+
+        /** The rotation is laid out this many times. The feed jumps back to the middle near an edge. */
+        const val LOOP_BLOCKS = 100
     }
     private var loading: ShopliveCancellable? = null
     private var generation = 0
@@ -128,7 +137,11 @@ class ShopliveFeedView @JvmOverloads constructor(
         offscreenPageLimit = 1
         adapter = pageAdapter
         registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
-            override fun onPageSelected(position: Int) = activate(position)
+            override fun onPageSelected(position: Int) = activate(position, notify = !recentering)
+
+            override fun onPageScrollStateChanged(state: Int) {
+                if (state == ViewPager2.SCROLL_STATE_IDLE) recenterIfNeeded()
+            }
         })
     }
 
@@ -161,7 +174,10 @@ class ShopliveFeedView @JvmOverloads constructor(
 
     /** Scrolls to a page. */
     fun scrollTo(index: Int, smooth: Boolean = true) {
-        if (index in 0 until displayCount) pager.setCurrentItem(index, smooth)
+        if (index !in items.indices) return
+        // In a rotating feed, go to the nearest view of that page in the current rotation.
+        val target = if (looping) currentIndex - currentIndex % cycleLength + index else index
+        pager.setCurrentItem(target, smooth)
     }
 
     /** Stops every page (for example when the screen is hidden). */
@@ -224,7 +240,18 @@ class ShopliveFeedView @JvmOverloads constructor(
             pager.setCurrentItem(0, false)
             activate(0)
         }
+        if (before > 0) recenterIfNeeded() // the feed starts to rotate
         notifyEndIfNeeded()
+    }
+
+    /** Moves to the same page in the middle rotation, with no animation. The user sees no change. */
+    private fun recenterIfNeeded() {
+        if (!looping) return
+        val margin = cycleLength * 10
+        if (currentIndex >= margin && currentIndex < displayCount - margin) return
+        recentering = true
+        pager.setCurrentItem(loopCenter + currentIndex % cycleLength, false)
+        recentering = false
     }
 
     private fun recycler(): RecyclerView? = pager.getChildAt(0) as? RecyclerView

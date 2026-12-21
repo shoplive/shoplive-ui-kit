@@ -175,7 +175,7 @@ Only the visible page plays. The next page of campaigns is requested before the 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `direction` | vertical | Scroll direction |
-| `isInfinite` | true | Repeat the loaded pages after the last one, or stop and call `onReachedEnd` |
+| `isInfinite` | true | Rotate the pages in both directions, or stop at the last page and call `onReachedEnd`. A feed with fewer than 4 pages is repeated up to 4 views. |
 | `prefetchThreshold` | 3 | Request the next page when this many pages remain |
 | `campaignKeys` | none | Use your own keys instead of the server list |
 | `pageSize` / `statuses` / `order` | 10 / on-air + closed / descending | Server list query |

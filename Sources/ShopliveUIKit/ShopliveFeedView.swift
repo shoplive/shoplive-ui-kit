@@ -86,12 +86,21 @@ public final class ShopliveFeedView: UIView {
     private var exhausted = false
     private var isLoading = false
     private var reachedEndSent = false
-    /// An infinite feed repeats the loaded pages this many times. The page list stays small and no page is requested twice.
-    private static let loopRepeat = 1000
+    /// An infinite feed rotates the loaded pages. A short list is repeated up to this many views,
+    /// so the next view is always ready before the user swipes.
+    private static let minCycle = 4
+    /// The rotation is laid out this many times. The feed jumps back to the middle when the user nears an edge.
+    private static let loopBlocks = 100
 
-    /// True when every page is loaded and the feed repeats them.
+    /// True when every page is loaded and the feed rotates them.
     private var looping: Bool { options.isInfinite && exhausted && !pages.isEmpty }
-    private var displayCount: Int { looping ? pages.count * Self.loopRepeat : pages.count }
+    private var displayCount: Int { looping ? cycleLength * Self.loopBlocks : pages.count }
+    /// Views in one rotation: the page count, repeated until it is at least `minCycle`.
+    private var cycleLength: Int {
+        let n = pages.count
+        return n * ((Self.minCycle + n - 1) / n)
+    }
+    private var loopCenter: Int { cycleLength * Self.loopBlocks / 2 }
     private func page(at index: Int) -> Page { pages[index % pages.count] }
     private var generation = 0
     private let layout = UICollectionViewFlowLayout()
@@ -126,7 +135,7 @@ public final class ShopliveFeedView: UIView {
         if layout.scrollDirection != (horizontal ? .horizontal : .vertical) {
             layout.scrollDirection = horizontal ? .horizontal : .vertical
             layout.invalidateLayout()
-            scrollTo(index: currentIndex, animated: false)
+            scroll(toVirtual: currentIndex, animated: false)
         }
         backgroundColor = options.backgroundColor
         collectionView.backgroundColor = options.backgroundColor
@@ -143,7 +152,7 @@ public final class ShopliveFeedView: UIView {
         if layout.itemSize != bounds.size, bounds.size != .zero {
             layout.itemSize = bounds.size
             layout.invalidateLayout()
-            scrollTo(index: currentIndex, animated: false)
+            scroll(toVirtual: currentIndex, animated: false)
         }
     }
 
@@ -217,6 +226,11 @@ public final class ShopliveFeedView: UIView {
             collectionView.setContentOffset(.zero, animated: false)
             collectionView.layoutIfNeeded()
             activate(index: 0)
+        } else if looping && before < after && before == pages.count - newPages.count {
+            // The feed starts to rotate. Rebuild the list once, then move to the middle.
+            collectionView.reloadData()
+            collectionView.layoutIfNeeded()
+            recenterIfNeeded()
         } else if after > before {
             collectionView.insertItems(at: (before..<after).map { IndexPath(item: $0, section: 0) })
         }
@@ -232,10 +246,32 @@ public final class ShopliveFeedView: UIView {
 
     /// Scrolls to a page.
     public func scrollTo(index: Int, animated: Bool) {
+        guard index >= 0, index < pages.count else { return }
+        // In a rotating feed, go to the nearest view of that page in the current rotation.
+        let target = looping ? currentIndex - currentIndex % cycleLength + index : index
+        scroll(toVirtual: target, animated: animated)
+    }
+
+    private func scroll(toVirtual index: Int, animated: Bool) {
         guard index >= 0, index < displayCount else { return }
         let position: UICollectionView.ScrollPosition = options.direction == .horizontal ? .left : .top
         collectionView.scrollToItem(at: IndexPath(item: index, section: 0), at: position, animated: animated)
         if !animated { activate(index: index) }
+    }
+
+    /// Moves to the same page in the middle rotation, with no animation. The user sees no change.
+    private func recenterIfNeeded() {
+        guard looping else { return }
+        let margin = cycleLength * 10
+        guard currentIndex < margin || currentIndex >= displayCount - margin else { return }
+        let target = loopCenter + currentIndex % cycleLength
+        let horizontal = options.direction == .horizontal
+        let size = horizontal ? collectionView.bounds.width : collectionView.bounds.height
+        collectionView.setContentOffset(
+            CGPoint(x: horizontal ? size * CGFloat(target) : 0, y: horizontal ? 0 : size * CGFloat(target)),
+            animated: false)
+        collectionView.layoutIfNeeded()
+        activate(index: target, notify: false)
     }
 
     /// Stops every page (for example when the screen is hidden).
@@ -301,6 +337,7 @@ extension ShopliveFeedView: UICollectionViewDataSource, UICollectionViewDelegate
         let offset = horizontal ? scrollView.contentOffset.x : scrollView.contentOffset.y
         let index = Int((offset / size).rounded())
         if index != currentIndex { activate(index: index) }
+        recenterIfNeeded()
     }
 }
 
