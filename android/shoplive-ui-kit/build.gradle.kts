@@ -9,7 +9,7 @@ val shopliveSdkVersion = "3.0.8"
 
 android {
     namespace = "cloud.shoplive.uikit"
-    compileSdk = 34
+    compileSdk = 36
     defaultConfig { minSdk = 23 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

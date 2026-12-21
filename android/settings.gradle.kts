@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "shoplive-ui-kit-android"
 include(":shoplive-ui-kit")
+include(":sample")

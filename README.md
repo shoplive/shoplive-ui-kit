@@ -6,7 +6,7 @@ Use them as-is, or copy the source as a reference for your own UI.
 | Platform | Path | Distribution | Shoplive SDK |
 | --- | --- | --- | --- |
 | iOS (iOS 15+, Xcode 15+) | `Sources/ShopliveUIKit` | Swift Package Manager | [`shoplive-sdk-ios`](https://github.com/shoplive/shoplive-sdk-ios) 3.0.6+ |
-| Android (minSdk 23, AGP 8+) | `android/shoplive-ui-kit` | Maven | [`cloud.shoplive:shoplive-player-sdk`](https://github.com/shoplive/shoplive-sdk-android) 3.0.8 |
+| Android (minSdk 23, compileSdk 36, AGP 8.9+) | `android/shoplive-ui-kit` | Maven | [`cloud.shoplive:shoplive-player-sdk`](https://github.com/shoplive/shoplive-sdk-android) 3.0.8 |
 
 ## Contents
 
@@ -16,10 +16,11 @@ Use them as-is, or copy the source as a reference for your own UI.
 4. [Feed view options](#feed-view-options)
 5. [Campaign list, carousel and upcoming broadcasts](#campaign-list-carousel-and-upcoming-broadcasts)
 6. [Preview player and floating player](#preview-player-and-floating-player)
-7. [Handling player requests](#handling-player-requests)
-8. [Use the source as a sample](#use-the-source-as-a-sample)
-9. [Publishing (maintainers)](#publishing-maintainers)
-10. [License](#license)
+7. [Catalog app](#catalog-app)
+8. [Handling player requests](#handling-player-requests)
+9. [Use the source as a sample](#use-the-source-as-a-sample)
+10. [Publishing (maintainers)](#publishing-maintainers)
+11. [License](#license)
 
 ## Components
 
@@ -293,6 +294,21 @@ floating.close()
 ```
 
 The SDK draws the floating window. Position, size, drag-to-close and mute are options.
+
+## Catalog app
+
+`Examples/` holds a catalog app for each platform. Every component has a screen with an
+**Options** panel: switches, sliders, steppers and segmented controls change the options live.
+Use it to see what each option does, or to show the components to your team.
+
+| Platform | Open | Run |
+| --- | --- | --- |
+| iOS | `Examples/iOS` | `brew install xcodegen`, then `xcodegen generate` and open `ShopliveUIKitSample.xcodeproj` |
+| Android | `android` (module `sample`) | `./gradlew :sample:installDebug` |
+
+The apps ship with no content. They load campaigns from your Shoplive account, so enter your
+access key in **Settings** on first launch. The key stays on the device. You can also set the
+`SHOPLIVE_ACCESS_KEY` environment variable.
 
 ## Handling player requests
 

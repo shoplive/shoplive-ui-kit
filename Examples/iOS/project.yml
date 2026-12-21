@@ -1,0 +1,23 @@
+name: ShopliveUIKitSample
+options:
+  bundleIdPrefix: cloud.shoplive.uikit
+  deploymentTarget:
+    iOS: "15.0"
+packages:
+  ShopliveUIKit:
+    path: ../..
+targets:
+  ShopliveUIKitSample:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: ShopliveUIKit
+        product: ShopliveUIKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cloud.shoplive.uikit.sample
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Shoplive UI Kit
+        SWIFT_VERSION: "5.0"
