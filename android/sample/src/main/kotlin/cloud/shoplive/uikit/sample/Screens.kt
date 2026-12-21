@@ -135,6 +135,7 @@ class FeedScreen : Screen("Feed view") {
         panel.section("Loading")
         panel.addSwitch("Infinite (loop at the end)", o.isInfinite) { v -> set { it.copy(isInfinite = v) } }
         panel.addStepper("Prefetch threshold", 0, 10, o.prefetchThreshold) { v -> set { it.copy(prefetchThreshold = v) } }
+        panel.addStepper("Warm pages (muted, ahead)", 0, 3, o.warmPages) { v -> set { it.copy(warmPages = v) } }
         panel.addStepper("Page size (reload)", 1, 30, o.pageSize) { v -> set { it.copy(pageSize = v) }; feed.reload() }
         panel.addSegment("Order (reload)", listOf("Descending", "Ascending"), if (o.order == Order.DESCENDING) 0 else 1) {
             set { o -> o.copy(order = if (it == 0) Order.DESCENDING else Order.ASCENDING) }; feed.reload()

@@ -53,6 +53,9 @@ public final class ShopliveFeedView: UIView {
         /// Start playing when a page becomes visible.
         public var autoPlay: Bool = true
         public var muteOnStart: Bool = true
+        /// Pages after the visible one that are loaded and played muted in advance, so they start with no buffering.
+        /// The value is capped by `prefetchThreshold`. Use 0 to turn it off. Each warm page is one more running player.
+        public var warmPages: Int = 1
         /// Player configuration applied to every page.
         public var player: ShoplivePlayerConfiguration = .default
 
@@ -77,7 +80,7 @@ public final class ShopliveFeedView: UIView {
     public private(set) var currentIndex: Int = 0
     public private(set) var pages: [Page] = []
     public var isMuted: Bool {
-        didSet { visiblePlayer()?.isMuted = isMuted }
+        didSet { slots[currentIndex]?.player.isMuted = isMuted }
     }
 
     // MARK: Private
@@ -103,6 +106,19 @@ public final class ShopliveFeedView: UIView {
     private var loopCenter: Int { cycleLength * Self.loopBlocks / 2 }
     private func page(at index: Int) -> Page { pages[index % pages.count] }
     private var generation = 0
+
+    /// A player and the campaign it plays. The feed owns the players, so a page can be warm before its cell exists.
+    private final class Slot {
+        let player: ShoplivePlayerView
+        var key: String?
+        init(player: ShoplivePlayerView) { self.player = player }
+    }
+    /// Players by page index. Only the visible page is unmuted. Warm pages stay muted.
+    private var slots: [Int: Slot] = [:]
+    private var idlePlayers: [ShoplivePlayerView] = []
+    /// Holds warm players that have no visible cell yet. It lies outside the feed bounds, and the feed clips it.
+    private let warmHost = UIView()
+    private var isRecentering = false
     private let layout = UICollectionViewFlowLayout()
     private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
 
@@ -118,6 +134,9 @@ public final class ShopliveFeedView: UIView {
     public required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     private func setUp() {
+        clipsToBounds = true
+        warmHost.isUserInteractionEnabled = false
+        addSubview(warmHost)
         layout.minimumLineSpacing = 0
         layout.minimumInteritemSpacing = 0
         collectionView.isPagingEnabled = true
@@ -149,6 +168,8 @@ public final class ShopliveFeedView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        warmHost.frame = CGRect(x: bounds.width, y: 0, width: bounds.width, height: bounds.height)
+        for view in warmHost.subviews { view.frame = warmHost.bounds }
         if layout.itemSize != bounds.size, bounds.size != .zero {
             layout.itemSize = bounds.size
             layout.invalidateLayout()
@@ -161,6 +182,7 @@ public final class ShopliveFeedView: UIView {
     /// Clears the feed and loads the first page.
     public func reload() {
         generation += 1
+        releaseAllPlayers()
         pages = []
         nextPage = ShopliveCampaignListRequest.minPage
         exhausted = false
@@ -265,6 +287,11 @@ public final class ShopliveFeedView: UIView {
         let margin = cycleLength * 10
         guard currentIndex < margin || currentIndex >= displayCount - margin else { return }
         let target = loopCenter + currentIndex % cycleLength
+        // The page stays the same, so keep its player. Only its index changes.
+        let delta = target - currentIndex
+        slots = Dictionary(uniqueKeysWithValues: slots.map { ($0.key + delta, $0.value) })
+        isRecentering = true
+        defer { isRecentering = false }
         let horizontal = options.direction == .horizontal
         let size = horizontal ? collectionView.bounds.width : collectionView.bounds.height
         collectionView.setContentOffset(
@@ -276,7 +303,10 @@ public final class ShopliveFeedView: UIView {
 
     /// Stops every page (for example when the screen is hidden).
     public func stopAll() {
-        for case let cell as PageCell in collectionView.visibleCells { cell.stop() }
+        for slot in slots.values {
+            slot.player.stop()
+            slot.key = nil
+        }
     }
 
     /// Plays the visible page again after `stopAll()`.
@@ -285,24 +315,72 @@ public final class ShopliveFeedView: UIView {
         activate(index: currentIndex, notify: false)
     }
 
-    private func visiblePlayer() -> ShoplivePlayerView? {
-        (collectionView.cellForItem(at: IndexPath(item: currentIndex, section: 0)) as? PageCell)?.player
-    }
-
     private func activate(index: Int, notify: Bool = true) {
         guard index >= 0, index < displayCount else { return }
         currentIndex = index
-        for case let cell as PageCell in collectionView.visibleCells {
-            guard let path = collectionView.indexPath(for: cell) else { continue }
-            if path.item == index {
-                if options.autoPlay { cell.play(page(at: index).campaignKey, muted: isMuted) }
-            } else {
-                cell.stop()
-            }
-        }
+        reconcile()
         if notify { onPageChanged?(index % pages.count, page(at: index)) }
         loadMoreIfNeeded()
         notifyEndIfNeeded()
+    }
+
+    // MARK: Playback
+
+    private var warmDistance: Int { max(0, min(options.warmPages, options.prefetchThreshold)) }
+
+    /// Makes the players match the visible page: one unmuted player, warm muted players ahead, nothing else.
+    private func reconcile() {
+        guard options.autoPlay, !pages.isEmpty else { return }
+        let ahead = (1..<(warmDistance + 1)).map { currentIndex + $0 }.filter { $0 < displayCount }
+        let wanted = Set([currentIndex] + ahead)
+        for index in slots.keys where !wanted.contains(index) { release(index) }
+        // Mute the warm pages first, then set the visible page. No two pages are unmuted at the same time.
+        for index in ahead { configure(index, muted: true) }
+        configure(currentIndex, muted: isMuted)
+    }
+
+    private func configure(_ index: Int, muted: Bool) {
+        let key = page(at: index).campaignKey
+        let slot = slots[index] ?? makeSlot(for: index)
+        slot.player.isMuted = muted
+        if slot.key != key {
+            slot.key = key
+            slot.player.play(campaignKey: key)
+        }
+        attach(slot, to: index)
+    }
+
+    private func makeSlot(for index: Int) -> Slot {
+        let player = idlePlayers.popLast() ?? {
+            let made = ShoplivePlayerView(configuration: options.player)
+            made.delegate = self
+            return made
+        }()
+        let slot = Slot(player: player)
+        slots[index] = slot
+        return slot
+    }
+
+    private func release(_ index: Int) {
+        guard let slot = slots.removeValue(forKey: index) else { return }
+        slot.player.stop()
+        slot.player.removeFromSuperview()
+        idlePlayers.append(slot.player)
+    }
+
+    private func releaseAllPlayers() {
+        for index in Array(slots.keys) { release(index) }
+        idlePlayers.removeAll()
+    }
+
+    /// Shows the player in the cell of its page, or parks it in `warmHost` while the cell is not visible.
+    private func attach(_ slot: Slot, to index: Int) {
+        if let cell = collectionView.cellForItem(at: IndexPath(item: index, section: 0)) as? PageCell {
+            cell.host(slot.player)
+        } else if slot.player.superview !== warmHost {
+            warmHost.addSubview(slot.player)
+            slot.player.frame = warmHost.bounds
+        }
     }
 }
 
@@ -313,19 +391,26 @@ extension ShopliveFeedView: UICollectionViewDataSource, UICollectionViewDelegate
 
     public func collectionView(_ cv: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = cv.dequeueReusableCell(withReuseIdentifier: PageCell.reuseId, for: indexPath) as! PageCell
-        cell.makePlayer = { [unowned self] in
-            let player = ShoplivePlayerView(configuration: self.options.player)
-            player.delegate = self
-            return player
-        }
-        if indexPath.item == currentIndex, options.autoPlay {
-            cell.play(page(at: indexPath.item).campaignKey, muted: isMuted)
-        }
+        if let slot = slots[indexPath.item] { cell.host(slot.player) }
         return cell
     }
 
     public func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? PageCell)?.stop()
+        // The player is not stopped here. A warm page keeps playing, and `reconcile()` stops the others.
+        if let slot = slots[indexPath.item], slot.player.superview === (cell as? PageCell)?.contentView {
+            warmHost.addSubview(slot.player)
+            slot.player.frame = warmHost.bounds
+        }
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // Follow the page that fills most of the screen. Audio and video switch together, before the scroll settles.
+        guard !isRecentering, scrollView.isDragging || scrollView.isDecelerating else { return }
+        let horizontal = options.direction == .horizontal
+        let size = max(horizontal ? scrollView.bounds.width : scrollView.bounds.height, 1)
+        let offset = horizontal ? scrollView.contentOffset.x : scrollView.contentOffset.y
+        let index = min(max(Int((offset / size).rounded()), 0), displayCount - 1)
+        if index != currentIndex { activate(index: index) }
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle(scrollView) }
@@ -353,48 +438,26 @@ extension ShopliveFeedView: @preconcurrency ShoplivePlayerDelegate {
     }
 
     private func key(of player: any ShoplivePlayerControlling) -> String {
-        for case let cell as PageCell in collectionView.visibleCells where cell.player === player {
-            return cell.campaignKey ?? ""
-        }
-        return ""
+        slots.values.first { $0.player === player }?.key ?? ""
     }
 }
 
 // MARK: - Page cell
 
+/// A page. It only shows the player that the feed gives it.
 private final class PageCell: UICollectionViewCell {
     static let reuseId = "ShopliveFeedView.PageCell"
 
-    var makePlayer: (() -> ShoplivePlayerView)?
-    private(set) var player: ShoplivePlayerView?
-    private(set) var campaignKey: String?
-
-    func play(_ key: String, muted: Bool) {
-        if campaignKey == key, player != nil { return }
-        let view: ShoplivePlayerView
-        if let existing = player {
-            view = existing
-        } else if let made = makePlayer?() {
-            made.frame = contentView.bounds
-            made.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            contentView.addSubview(made)
-            player = made
-            view = made
-        } else {
-            return
-        }
-        campaignKey = key
-        view.isMuted = muted
-        view.play(campaignKey: key)
-    }
-
-    func stop() {
-        player?.stop()
-        campaignKey = nil
+    func host(_ player: ShoplivePlayerView) {
+        guard player.superview !== contentView else { return }
+        player.frame = contentView.bounds
+        player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(player)
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        stop()
+        // The feed owns the players. Take them out, and keep them playing.
+        contentView.subviews.forEach { $0.removeFromSuperview() }
     }
 }

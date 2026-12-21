@@ -72,6 +72,11 @@ class ShopliveFeedView @JvmOverloads constructor(
         /** Start playing when a page becomes visible. */
         val autoPlay: Boolean = true,
         val muteOnStart: Boolean = true,
+        /**
+         * Pages after the visible one that are loaded and played muted in advance, so they start with no buffering.
+         * The value is capped by [prefetchThreshold]. Use 0 to turn it off. Each warm page is one more running player.
+         */
+        val warmPages: Int = 1,
         /** Player configuration applied to every page. */
         val player: ShoplivePlayerConfiguration = ShoplivePlayerConfiguration.DEFAULT,
     )
@@ -134,10 +139,19 @@ class ShopliveFeedView @JvmOverloads constructor(
 
     private val pageAdapter = PageAdapter()
     private val pager = ViewPager2(context).apply {
-        offscreenPageLimit = 1
+        offscreenPageLimit = 1 // raised in applyOptions() to keep the warm pages attached
         adapter = pageAdapter
         registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
-            override fun onPageSelected(position: Int) = activate(position, notify = !recentering)
+            override fun onPageSelected(position: Int) {
+                if (position != currentIndex) activate(position, notify = !recentering)
+            }
+
+            override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+                // Follow the page that fills most of the screen. Audio and video switch together, before the scroll settles.
+                if (recentering) return
+                val dominant = if (positionOffset >= 0.5f) position + 1 else position
+                if (dominant != currentIndex && dominant in 0 until displayCount) activate(dominant)
+            }
 
             override fun onPageScrollStateChanged(state: Int) {
                 if (state == ViewPager2.SCROLL_STATE_IDLE) recenterIfNeeded()
@@ -154,6 +168,7 @@ class ShopliveFeedView @JvmOverloads constructor(
         pager.orientation = if (options.direction == ShopliveFeedDirection.HORIZONTAL)
             ViewPager2.ORIENTATION_HORIZONTAL else ViewPager2.ORIENTATION_VERTICAL
         pager.isUserInputEnabled = options.isScrollEnabled
+        pager.offscreenPageLimit = maxOf(1, warmDistance)
         setBackgroundColor(options.backgroundColor)
     }
 
@@ -259,19 +274,33 @@ class ShopliveFeedView @JvmOverloads constructor(
     private fun activate(index: Int, notify: Boolean = true) {
         if (index !in 0 until displayCount) return
         currentIndex = index
-        recycler()?.let { r ->
-            for (i in 0 until r.childCount) {
-                val holder = r.getChildViewHolder(r.getChildAt(i)) as? PageHolder ?: continue
-                if (holder.bindingAdapterPosition == index) {
-                    if (options.autoPlay) holder.play(pageAt(index).campaignKey, isMuted)
-                } else {
-                    holder.stop()
-                }
-            }
-        }
+        reconcile()
         if (notify) onPageChanged?.invoke(index % items.size, pageAt(index))
         if (!exhausted && index >= items.size - 1 - options.prefetchThreshold) loadNextPage()
         notifyEndIfNeeded()
+    }
+
+    private val warmDistance get() = maxOf(0, minOf(options.warmPages, options.prefetchThreshold))
+
+    /** Makes the players match the visible page: one unmuted player, warm muted players ahead, nothing else. */
+    private fun reconcile() {
+        val r = recycler() ?: return
+        val holders = (0 until r.childCount).mapNotNull { r.getChildViewHolder(r.getChildAt(it)) as? PageHolder }
+        // Handle the other pages first (stop or mute), then set the visible page. No two pages are unmuted at once.
+        holders.filter { it.bindingAdapterPosition != currentIndex }.forEach { applyPlayback(it, it.bindingAdapterPosition) }
+        holders.firstOrNull { it.bindingAdapterPosition == currentIndex }?.let { applyPlayback(it, currentIndex) }
+    }
+
+    private fun applyPlayback(holder: PageHolder, position: Int) {
+        if (position == RecyclerView.NO_POSITION || position !in 0 until displayCount || !options.autoPlay) {
+            holder.stop()
+            return
+        }
+        when (position) {
+            currentIndex -> holder.play(pageAt(position).campaignKey, isMuted)
+            in currentIndex + 1..currentIndex + warmDistance -> holder.play(pageAt(position).campaignKey, true)
+            else -> holder.stop()
+        }
     }
 
     private fun currentHolder(): PageHolder? =
@@ -308,11 +337,7 @@ class ShopliveFeedView @JvmOverloads constructor(
         }
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
-            if (position == currentIndex && options.autoPlay) {
-                holder.play(pageAt(position).campaignKey, isMuted)
-            } else {
-                holder.stop()
-            }
+            applyPlayback(holder, position)
         }
 
         override fun onViewRecycled(holder: PageHolder) = holder.stop()
@@ -323,9 +348,9 @@ class ShopliveFeedView @JvmOverloads constructor(
             private set
 
         fun play(key: String, muted: Boolean) {
-            if (campaignKey == key) return
-            campaignKey = key
             player.isMuted = muted
+            if (campaignKey == key) return // already playing: only the mute state changes
+            campaignKey = key
             player.play(key, ShoplivePlayOptions.DEFAULT)
         }
 

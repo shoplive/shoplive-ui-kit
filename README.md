@@ -177,6 +177,7 @@ Only the visible page plays. The next page of campaigns is requested before the 
 | `direction` | vertical | Scroll direction |
 | `isInfinite` | true | Rotate the pages in both directions, or stop at the last page and call `onReachedEnd`. A feed with fewer than 4 pages is repeated up to 4 views. |
 | `prefetchThreshold` | 3 | Request the next page when this many pages remain |
+| `warmPages` | 1 | Pages ahead that load and play muted in advance, so they start with no buffering. Capped by `prefetchThreshold`. 0 turns it off. Each warm page is one more running player. |
 | `campaignKeys` | none | Use your own keys instead of the server list |
 | `pageSize` / `statuses` / `order` | 10 / on-air + closed / descending | Server list query |
 | `autoPlay` / `muteOnStart` | true / true | Playback on page change |
@@ -196,6 +197,13 @@ Only the visible page plays. The next page of campaigns is requested before the 
 Methods: `reload()`, `stopAll()`, `resume()`, and `isMuted`. To scroll, use `scrollTo(index:animated:)` on iOS and `scrollTo(index, smooth)` on Android.
 Changing `options` applies direction, scrolling and background at once. Call `reload()` after
 changing data options.
+
+### Audio and video rules
+
+- Only the visible page is unmuted. Warm pages are always muted, and they are muted before the visible page is set. Two pages never play sound at the same time.
+- The visible page changes when a page fills more than half of the screen. Audio and video switch together, before the scroll ends.
+- A warm page keeps its player. When it becomes visible, the feed only unmutes it. The video does not load again.
+- The Shoplive SDK has no prepare or pause API. Warm start therefore means "play muted early". Set `warmPages` to 0 if the extra players cost too much.
 
 ## Campaign list, carousel and upcoming broadcasts
 

@@ -62,6 +62,9 @@ final class FeedScreen: UIViewController {
         p.addStepper("Prefetch threshold", 0, 10, o.prefetchThreshold) { [unowned self] in
             feed.options.prefetchThreshold = $0
         }
+        p.addStepper("Warm pages (muted, ahead)", 0, 3, o.warmPages) { [unowned self] in
+            feed.options.warmPages = $0
+        }
         p.addStepper("Page size (reload)", 1, 30, o.pageSize) { [unowned self] in
             feed.options.pageSize = $0; feed.reload()
         }
